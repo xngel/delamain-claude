@@ -1526,9 +1526,10 @@ The Claude-specific facilities below apply when the selected host/engine is Clau
 
 - The `"project"` home is shared by the worktrees of an ordinary clone; the worktrees of a bare repository each get
   their own.
-- macOS and Linux only (`fcntl`, `setsid`, `ps`, `curses`). Windows is not supported and WSL is untested; Claude Code
-  itself runs natively on Windows. Python 3.10+ for Claude, 3.11+ for Codex; standard library only.
-- The selected CLI must be on `PATH` (or set `CLAUDE_BIN` / `CODEX_BIN`); on macOS the CLI bundled with Claude Desktop is used when it
+- macOS, Linux and native Windows with Claude Code ([Native Windows](windows-native.md): verified with a stand-in CLI,
+  not yet with a real agent run; Codex on Windows goes through WSL2). Python 3.10+ for Claude, 3.11+ for Codex;
+  standard library only (`windows-curses` for the full-screen `agent-top` on Windows).
+- The selected CLI must be on `PATH` (or set `CLAUDE_BIN` / `CODEX_BIN`); on macOS and Windows the CLI bundled with Claude Desktop is used when it
   is newer. Model aliases follow the CLI; Claude Code older than 2.1.287 is unsupported (its aliases resolve to older models), and `haiku` is Haiku 5.5 only from 2.1.296.
 - Headless agents run with `bypassPermissions` by default. Give every agent a brief that says what it must not
   touch, or set `AGENT_HUB_PERMISSION_MODE`.

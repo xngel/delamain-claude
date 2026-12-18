@@ -23,13 +23,13 @@ It gives you:
 - **A progress view:** `agent-top` in a terminal for both engines; a live pane in Claude Code.
 
 Skip it for a small task one session can finish, or when built-in subagents already cover your needs.
-It runs locally for **one person on one machine**.
+It runs locally for **one person on one machine**: macOS, Linux or Windows.
 
 ![Delamain's blue AI dispatcher assigns coding, testing, review, documentation and assembly tasks to five autonomous cabs; their reports converge on a shared journal.](docs/assets/delamain-fleet.png)
 
 ## Start
 
-1. **Install for your host.** On macOS or Linux, with Python and the selected CLI available:
+1. **Install for your host.** On macOS, Linux or Windows, with Python and the selected CLI available:
 
    **Claude Code** (2.1.287+; Python 3.10+), in its chat:
 
@@ -41,6 +41,9 @@ It runs locally for **one person on one machine**.
    Confirm `/delamain:hub` is available after installation. [Installation and permissions →](docs/install.md)
 
    **Codex** (Python 3.11+): [clone, install and trust hooks →](docs/codex.md#install-in-codex).
+
+   **Native Windows with Claude Code** (no WSL; Python 3.10+, Git for Windows):
+   [what to install and what differs →](docs/windows-native.md). Verified with a stand-in CLI, not yet with a real agent run.
 
    **Native Windows Codex with WSL2:** [follow the task from setup to the user result →](docs/windows-workflow.md).
    The original core runs in Linux through the [Desktop transport](docs/windows-desktop.md).
@@ -72,7 +75,7 @@ The hub tells you when results need your attention.
 
 - [For agents: assess fit, operate, or contribute](docs/agents/README.md)
 - [Getting started: a human walkthrough](docs/getting-started.md)
-- [Codex setup and engine differences](docs/codex.md)
+- [Codex setup and engine differences](docs/codex.md) · [Native Windows](docs/windows-native.md)
 - [Commands, configuration and limits](docs/reference.md)
 - [Monitoring and screenshots](docs/monitoring.md)
 - [Why use a hub?](docs/why.md) · [Comparison with built-in facilities](docs/comparison.md)

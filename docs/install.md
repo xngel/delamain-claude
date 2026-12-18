@@ -1,10 +1,11 @@
 # Installation and setup
 
-**Platform.** macOS and Linux; Python and the selected CLI on `PATH` (standard library only).
-The tools need `fcntl`, `setsid`, `ps` and `curses`, so the core does not run natively on Windows.
-The [Windows transport](windows-workflow.md) runs that core in WSL2 for a native Windows Codex coordinator;
-the [terminal launcher](windows-wsl.md) is a separate Linux coordinator mode. Native Windows Claude
-integration is not established.
+**Platform.** macOS, Linux and Windows; Python and the selected CLI on `PATH` (standard library only).
+On Windows the core runs natively with Claude Code ([Native Windows](windows-native.md): Git for Windows, the
+Windows API in place of `fcntl`, `setsid` and `ps`, and a Task Scheduler watchdog). This route is verified with a
+stand-in CLI, not yet with a real agent run. A Codex coordinator on Windows uses the
+[Windows transport](windows-workflow.md), which runs the core in WSL2. The [terminal launcher](windows-wsl.md) is a
+separate Linux coordinator mode.
 
 Follow the [README's three-step recipe](../README.md#start): install, set up the project, then give the hub a job.
 If you start the hub first, it offers `delamain:setup` when the repository has no `.agent-hub/`.

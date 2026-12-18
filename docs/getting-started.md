@@ -56,7 +56,7 @@ Read it top to bottom. Colour says who acts: **blue — you**, **yellow — the 
 
 ## Install and set up, once
 
-Platform: macOS or Linux (Windows is not supported; see the [installation guide](install.md)).
+Platform: macOS, Linux or Windows ([native Windows with Claude Code](windows-native.md); see the [installation guide](install.md)).
 
 ```text
 /plugin marketplace add ilya-kozyrev/delamain

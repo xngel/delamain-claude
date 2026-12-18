@@ -17,7 +17,7 @@ or `--engine codex`; sending, status and stopping use the engine recorded at spa
 
 For a native Windows Codex coordinator, follow the [Windows workflow](windows-workflow.md).
 Its conditional transport runs the original core and detached workers in WSL2; the generic installation below
-is for the selected runtime host. Native Windows Claude integration is not established.
+is for the selected runtime host. Claude Code on Windows runs the core natively: [Native Windows](windows-native.md).
 
 ## Install in Codex
 

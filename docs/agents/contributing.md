@@ -29,6 +29,8 @@ For using the product, return to the [agent entry point](README.md#install-or-op
    `bash tests/t_<name>.sh`. For mod changes, `claude plugin test .` runs `hooks/agent-top.test.tsx`;
    `tests/t_mod.sh` checks packaging and runs it if a mods-capable CLI is available (`MOD_CLAUDE` can select it),
    otherwise reports SKIP. See [CI workflow](../../.github/workflows/tests.yml) for configured jobs.
+   For changes that touch processes, locks, shells or hooks, also run `python tests\windows_native_smoke.py` on
+   Windows ([Native Windows](../windows-native.md#checks-for-contributors)).
    For doc moves, also check local link targets, assets and heading anchors across the tracked Markdown,
    with known valid and invalid controls. Done when applicable checks pass and unavailable checks are recorded.
 4. Report changed behavior, evidence, validation and unresolved limitations in the PR. Follow the task's

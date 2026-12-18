@@ -4,7 +4,7 @@ Keep the coordinator in the current native Windows Codex chat. Delamain's origin
 core, hooks and detached workers run in WSL2 through the installed Desktop bridge.
 This is a conditional transport-supported route, not a native Windows port of the core.
 The [WSL terminal route](windows-wsl.md) starts a separate Linux coordinator only when
-that mode is explicitly chosen. Native Windows Claude integration is not established.
+that mode is explicitly chosen. Claude Code on Windows runs the core natively: see [Native Windows](windows-native.md).
 
 ## Prepare the selected installation
 
