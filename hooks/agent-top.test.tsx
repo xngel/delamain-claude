@@ -2156,6 +2156,37 @@ test('the footer has a `full` button left of the counts: a press opens the contr
   await ui.unmount()
 })
 
+test('the footer menu left of `full` puts a delamain command in the prompt box; its center item opens the center', async ($, on) => {
+  const clock = mock.clock(on)
+  const opened: Row[] = []
+  const filled: Row[] = []
+  on('command.register', REGISTERED)
+  on('session.surfaces', () => ({ value: ['desktop'] }))
+  on('session.info', () => ({ value: { platform: 'windows' } }) as never)
+  on('ui.panes', () => ({ value: [] }))
+  on('ui.open', ($, e) => (opened.push({ ...e }), { value: { isPlaced: true } }))
+  on('ui.scroll', () => ({}))
+  on('ui.toast', DONE_VOID)
+  on('ui.status', DONE_VOID)
+  on('prompt.fill', ($, e) => (filled.push({ ...e }), { isFilled: true }) as never)
+  on('process.run', ($, e) => ran(e.argv.includes('chat') ? CHAT_JSON(true) : snapshot([agent()])))
+  on('session.start', () => ({ cwd: '/work' }))
+  await $.session.start({ surface: 'desktop', isInteractive: true, cwd: '/work' })
+  await clock.advance(3000)
+  const ui = await $.ui.mount({ ...FOOTER([]), surface: 'desktop' })
+  const d = JSON.stringify(await ui.drawn())
+  expect(d.indexOf('"key":"agent-top-menu"')).toBeGreaterThan(-1)
+  expect(d.indexOf('"key":"agent-top-menu"')).toBeLessThan(d.indexOf('"key":"agent-top-full"')) // left of `full`
+  expect(d).toContain('hub · start or take over a stage')
+  await ui.select({ key: 'agent-top-menu', value: 'status' })
+  expect(filled.at(-1)?.text).toBe('/delamain:status')
+  await ui.select({ key: 'agent-top-menu', value: 'hub' })
+  expect(filled.at(-1)?.text).toBe('/delamain:hub ')
+  await ui.select({ key: 'agent-top-menu', value: 'center' })
+  expect(opened.find(o => o.id === 'delamain-center')?.placement).toBe('full')
+  await ui.unmount()
+})
+
 // ---------------------------------------------------------------- the dashboard on top of the control center
 
 const DASH_AGENTS = (): Row[] => [

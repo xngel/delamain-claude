@@ -81,6 +81,30 @@ let stages: string[] = []
 let isAll = false
 let isOpen = false
 let isMissing = false
+
+/** The footer's menu of the plugin's commands: what a pick puts in the prompt box, or `center` for the control center. */
+export const MENU: readonly { value: string; label: string; text: string }[] = [
+  { value: 'hub', label: 'hub · start or take over a stage', text: '/delamain:hub ' },
+  { value: 'status', label: 'status · what runs, who waits', text: '/delamain:status' },
+  { value: 'center', label: 'control center', text: '' },
+  { value: 'top', label: 'agent-top · the agents pane', text: '/agent-top' },
+  { value: 'setup', label: 'setup · this repository', text: '/delamain:setup' },
+  { value: 'handoff', label: 'handoff · hand the hub over', text: '/delamain:handoff' },
+  { value: 'progress', label: 'progress report', text: '/delamain:progress-report ' },
+  { value: 'retro', label: 'retro · audit a period', text: '/delamain:retro ' },
+  { value: 'delegation', label: 'delegation level', text: '/delamain:delegation' },
+  { value: 'broadcast', label: 'broadcast · to every hub', text: '/broadcast ' },
+]
+
+async function pickMenu($: Api, value: string): Promise<void> {
+  const m = MENU.find(x => x.value === value)
+  if (!m) return
+  if (m.value === 'center') {
+    await openCenter($, null)
+    return
+  }
+  await $.prompt.fill({ text: m.text, mode: 'replace' })
+}
 let sessionAt: number | null = null // when session.start reached the mod, and when its first agent list came
 let firstDataAt: number | null = null
 function startTiming(): string {
@@ -641,13 +665,16 @@ export const register: Register = on => {
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
     const label = hasFooter && !isMissing ? statusText(snap) : undefined
     if (label === undefined) return next(e)
-    const { Box, Text, Button } = $.ui.resolve(e)
+    const { Box, Text, Button, Select } = $.ui.resolve(e)
     const modes = e.props.modes
 
     return (
       <Box key="agent-top-footer" flexDirection="row">
         {modes.length > 0 ? <Text dimColor>{`${modes.join(' & ')} · `}</Text> : []}
         {/* the control center over the whole window; ui.open is called before openCenter's first await, so the press is seen behind it */}
+        {/* the plugin's commands: a pick puts it in the prompt box, Enter runs it (the full center opens at once) */}
+        <Select key="agent-top-menu" label="delamain" options={MENU.map(m => ({ value: m.value, label: m.label }))} onSelect={v => void pickMenu($, v)} />
+        <Text dimColor>{' '}</Text>
         <Button key="agent-top-full" label="full" dimColor onPress={() => openCenter($, null)} />
         <Text dimColor>{' '}</Text>
         <Button key="agent-top-toggle" label={label} dimColor onPress={() => toggle($)} />

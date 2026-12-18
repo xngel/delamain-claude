@@ -75,6 +75,9 @@ Desktop Code tab:
   stay open side by side. Codex agents show their prompts and ends only.
 - **A band above the prompt** while agents work: one chip per live agent (up to four) with what it is doing now; a press
   opens its chat, `⤢` opens the control center, `hide` hides the band until the set of working agents changes.
+- **A `delamain` menu in the prompt footer**, left of `full`, lists the plugin's commands (`hub`, `status`, the control
+  center, `agent-top`, `setup`, `handoff`, progress report, retro, delegation, `broadcast`): a pick puts the command in the
+  prompt box, where Enter runs it (and arguments can be added first); the control center item opens it at once.
 - **`/agent-top --full`, or the `full` button left of the `agents` counts in the prompt footer, opens the control center** over the whole window (the Code tab's expanded view; the terminal's
   full seat). On the left, a narrow list of every agent, as tall as it needs (two lines each: state, role, age; what
   it does now), the first 100, the next 100 added as it scrolls to its end; on the right, two tabs. The list is a column of
