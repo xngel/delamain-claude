@@ -81,42 +81,6 @@ let stages: string[] = []
 let isAll = false
 let isOpen = false
 let isMissing = false
-
-/** The footer's menu of the plugin's commands: what a pick puts in the prompt box, or `center` for the control center. */
-export const MENU: readonly { value: string; label: string; text: string }[] = [
-  { value: 'hub', label: 'hub · start or take over a stage', text: '/delamain:hub ' },
-  { value: 'status', label: 'status · what runs, who waits', text: '/delamain:status' },
-  { value: 'center', label: 'control center', text: '' },
-  { value: 'top', label: 'agent-top · the agents pane', text: '/agent-top' },
-  { value: 'setup', label: 'setup · this repository', text: '/delamain:setup' },
-  { value: 'handoff', label: 'handoff · hand the hub over', text: '/delamain:handoff' },
-  { value: 'progress', label: 'progress report', text: '/delamain:progress-report ' },
-  { value: 'retro', label: 'retro · audit a period', text: '/delamain:retro ' },
-  { value: 'delegation', label: 'delegation level', text: '/delamain:delegation' },
-  { value: 'broadcast', label: 'broadcast · to every hub', text: '/broadcast ' },
-]
-
-export const MENU_PANE = 'delamain-menu'
-
-async function openMenu($: Api): Promise<void> {
-  await $.ui.open({ id: MENU_PANE, title: 'delamain', focus: true, closeOnEscape: true, rows: MENU.length + 2, columns: 44 })
-}
-
-async function pickMenu($: Api, value: string): Promise<void> {
-  const m = MENU.find(x => x.value === value)
-  // the dialog goes first: a prompt box under a dialog takes no draft
-  try {
-    await $.ui.close({ id: MENU_PANE })
-  } catch {
-    // already gone
-  }
-  if (!m) return
-  if (m.value === 'center') {
-    await openCenter($, null)
-    return
-  }
-  await $.prompt.fill({ text: m.text, mode: 'replace' })
-}
 let sessionAt: number | null = null // when session.start reached the mod, and when its first agent list came
 let firstDataAt: number | null = null
 function startTiming(): string {
@@ -684,10 +648,6 @@ export const register: Register = on => {
       <Box key="agent-top-footer" flexDirection="row">
         {modes.length > 0 ? <Text dimColor>{`${modes.join(' & ')} · `}</Text> : []}
         {/* the control center over the whole window; ui.open is called before openCenter's first await, so the press is seen behind it */}
-        {/* the plugin's commands in a small dialog (the desktop footer draws no Select): a pick puts the command in
-            the prompt box, Enter runs it; the control center opens at once */}
-        <Button key="agent-top-menu" label="delamain ▾" dimColor onPress={() => void openMenu($)} />
-        <Text dimColor>{' '}</Text>
         <Button key="agent-top-full" label="full" dimColor onPress={() => openCenter($, null)} />
         <Text dimColor>{' '}</Text>
         <Button key="agent-top-toggle" label={label} dimColor onPress={() => toggle($)} />
@@ -714,18 +674,6 @@ export const register: Register = on => {
     }
 
     return done
-  })
-
-  // the footer's command menu: one row a command
-  on('ui.render', { component: 'Pane', requestId: MENU_PANE }, async ($, e) => {
-    const { Box, Button } = $.ui.resolve(e)
-    return (
-      <Box key="menu" flexDirection="column">
-        {MENU.map((m, i) => (
-          <Button key={`menu:${m.value}`} label={m.label} plain autoFocus={i === 0 ? true : undefined} onPress={() => void pickMenu($, m.value)} />
-        ))}
-      </Box>
-    )
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {

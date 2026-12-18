@@ -2156,44 +2156,6 @@ test('the footer has a `full` button left of the counts: a press opens the contr
   await ui.unmount()
 })
 
-test('the footer `delamain ▾` left of `full` opens a menu of the commands: a pick drafts it, its center item opens the center', async ($, on) => {
-  const clock = mock.clock(on)
-  const opened: Row[] = []
-  const filled: Row[] = []
-  const closed: string[] = []
-  on('command.register', REGISTERED)
-  on('session.surfaces', () => ({ value: ['desktop'] }))
-  on('session.info', () => ({ value: { platform: 'windows' } }) as never)
-  on('ui.panes', () => ({ value: [] }))
-  on('ui.open', ($, e) => (opened.push({ ...e }), { value: { isPlaced: true } }))
-  on('ui.close', ($, e) => (closed.push(e.id), { value: undefined }) as never)
-  on('ui.scroll', () => ({}))
-  on('ui.toast', DONE_VOID)
-  on('ui.status', DONE_VOID)
-  on('prompt.fill', ($, e) => (filled.push({ ...e }), { isFilled: true }) as never)
-  on('process.run', ($, e) => ran(e.argv.includes('chat') ? CHAT_JSON(true) : snapshot([agent()])))
-  on('session.start', () => ({ cwd: '/work' }))
-  await $.session.start({ surface: 'desktop', isInteractive: true, cwd: '/work' })
-  await clock.advance(3000)
-  const ui = await $.ui.mount({ ...FOOTER([]), surface: 'desktop' })
-  const d = JSON.stringify(await ui.drawn())
-  expect(d.indexOf('"key":"agent-top-menu"')).toBeGreaterThan(-1)
-  expect(d.indexOf('"key":"agent-top-menu"')).toBeLessThan(d.indexOf('"key":"agent-top-full"')) // left of `full`
-  expect(d).not.toContain('"type":"Select"') // the desktop footer draws no Select
-  await ui.press({ key: 'agent-top-menu' })
-  expect(opened.at(-1)?.id).toBe('delamain-menu')
-  await ui.unmount()
-  const menu = await $.ui.mount({ ...PANE, requestId: 'delamain-menu', surface: 'desktop' })
-  expect(JSON.stringify(await menu.drawn())).toContain('hub · start or take over a stage')
-  await menu.press({ key: 'menu:status' })
-  expect(closed).toContain('delamain-menu')
-  expect(filled.at(-1)?.text).toBe('/delamain:status')
-  await menu.press({ key: 'menu:hub' })
-  expect(filled.at(-1)?.text).toBe('/delamain:hub ')
-  await menu.press({ key: 'menu:center' })
-  expect(opened.find(o => o.id === 'delamain-center')?.placement).toBe('full')
-  await menu.unmount()
-})
 
 // ---------------------------------------------------------------- the dashboard on top of the control center
 

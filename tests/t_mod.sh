@@ -88,15 +88,12 @@ check "$([ -f "$ROOT/hooks/broadcast.tsx" ] && grep -q "from './broadcast'" "$RO
 check "$([ -x "$ROOT/bin/broadcast" ] && echo yes || echo no)" yes "bin/broadcast is executable (the mod runs it by path)"
 check "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("no" if "modules" in d else "ok")' "$ROOT/hooks/codex-hooks.json")" ok "codex-hooks.json parses and has no modules key"
 check "$([ -x "$ROOT/bin/agent-top" ] && echo yes || echo no)" yes "bin/agent-top is executable (the mod runs it by path)"
-# read-only by construction: the module names no write, network, prompt or model call. The footer menu's
-# `$.prompt.fill` only drafts a command in the prompt box, which the person sends or not: it is allowed, nothing else.
-check "$(grep -cE '\$\.(fs\.write|http\.|prompt\.(submit|compose|paint|suggest)|model\.|store\.set|state\.set|process\.spawn)' "$ROOT/hooks/agent-top.tsx" | tr -d ' ')" 0 "module source: no fs.write/http/prompt/model/store/state/spawn call"
-check "$(grep -cE '\$\.(fs\.write|http\.|prompt\.(submit|compose|paint|suggest)|model\.|store\.set|state\.set|process\.spawn)' "$ROOT/hooks/agent-chat.tsx" | tr -d ' ')" 0 "chat module source: no fs.write/http/prompt/model/store/state/spawn call"
+# read-only by construction: the module names no write, network, prompt or model call
+check "$(grep -cE '\$\.(fs\.write|http\.|prompt\.|model\.|store\.set|state\.set|process\.spawn)' "$ROOT/hooks/agent-top.tsx" | tr -d ' ')" 0 "module source: no fs.write/http/prompt/model/store/state/spawn call"
+check "$(grep -cE '\$\.(fs\.write|http\.|prompt\.|model\.|store\.set|state\.set|process\.spawn)' "$ROOT/hooks/agent-chat.tsx" | tr -d ' ')" 0 "chat module source: no fs.write/http/prompt/model/store/state/spawn call"
 check "$(grep -cE '\$\.' "$ROOT/hooks/agent-dashboard.ts" | tr -d ' ')" 0 "dashboard module: pure, no engine call"
-check "$(grep -oE '\$\.prompt\.[a-z]+' "$ROOT/hooks/agent-top.tsx" | sort -u | tr '\n' ' ')" '$.prompt.fill ' "module source: its one prompt call drafts the footer menu's command (fill), never submits"
-check "$(printf '%s\n' 'void $.prompt.submit({ text })' | grep -cE '\$\.(fs\.write|http\.|prompt\.(submit|compose|paint|suggest)|model\.|store\.set|state\.set|process\.spawn)' | tr -d ' ')" 1 "negative control: the same grep flags a prompt.submit"
 check "$(grep -c "from './agent-chat'" "$ROOT/hooks/agent-top.tsx" | tr -d ' ')" 1 "the module imports the chat pane, band and control center from hooks/agent-chat.tsx"
-check "$(printf '%s\n' 'await $.fs.write(p, x)' | grep -cE '\$\.(fs\.write|http\.|prompt\.(submit|compose|paint|suggest)|model\.|store\.set|state\.set|process\.spawn)' | tr -d ' ')" 1 "negative control: the same grep flags an fs.write"
+check "$(printf '%s\n' 'await $.fs.write(p, x)' | grep -cE '\$\.(fs\.write|http\.|prompt\.|model\.|store\.set|state\.set|process\.spawn)' | tr -d ' ')" 1 "negative control: the same grep flags an fs.write"
 
 # ---- with a Claude Code that has mods: validate --strict and plugin test
 MC="${MOD_CLAUDE:-$(command -v claude 2>/dev/null || true)}"
