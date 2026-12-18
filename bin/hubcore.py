@@ -1458,6 +1458,8 @@ def cli_version(path: str, cwd=None, persist: bool = True) -> Optional[tuple]:
 
 
 def desktop_cli_dir() -> Path:
+    if procs.WINDOWS:  # %APPDATA%\Claude\claude-code\<version>\<build hash>\claude.exe
+        return Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "Claude" / "claude-code"
     return Path.home() / "Library/Application Support/Claude/claude-code"
 
 
@@ -1469,6 +1471,8 @@ def is_desktop_cli_path(path: Optional[str]) -> bool:
     if p.is_relative_to(desktop_cli_dir()):
         return True
     parts = p.parts
+    if procs.WINDOWS and "Claude" in parts and "claude-code" in parts and p.name.lower() == "claude.exe":
+        return True
     return "Library" in parts and "Application Support" in parts and "Claude" in parts and "claude-code" in parts
 
 
@@ -1478,7 +1482,9 @@ def desktop_cli() -> Optional[tuple]:
     2.1.29x)."""
     base = desktop_cli_dir()
     found = []
-    for pattern in ("*/claude.app/Contents/MacOS/claude", "*/*/claude.app/Contents/MacOS/claude"):
+    patterns = (("*/claude.exe", "*/*/claude.exe") if procs.WINDOWS else
+                ("*/claude.app/Contents/MacOS/claude", "*/*/claude.app/Contents/MacOS/claude"))
+    for pattern in patterns:
         for d in base.glob(pattern):
             v = parse_version(d.relative_to(base).parts[0])
             if v and os.access(d, os.X_OK):
