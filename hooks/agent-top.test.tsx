@@ -2355,14 +2355,15 @@ test('the control center scrolls in two columns of its own: each a clipped view 
 
 test('the wheel moves the column under the pointer, within its limits; the list end draws the next chunk', () => {
   const st = { listOff: 0, rightOff: 0, listMax: 50, rightMax: 80, listLimit: 100, cols: 160, rows: 30 }
-  expect(scrollStep(st, 3, 5, 130)).toMatchObject({ listOff: 6, rightOff: 0 }) // column 5 of 160: the list
-  expect(scrollStep(st, 3, 100, 130)).toMatchObject({ listOff: 0, rightOff: 6 }) // the right side
-  expect(scrollStep(st, 30, null, 130)).toMatchObject({ rightOff: 60 }) // a page key, no pointer: the right side
+  expect(scrollStep(st, 3, 5, 130)).toMatchObject({ listOff: 4.5, rightOff: 0 }) // column 5 of 160: the list
+  expect(scrollStep(st, 3, 100, 130)).toMatchObject({ listOff: 0, rightOff: 4.5 }) // the right side
+  expect(scrollStep(st, 30, null, 130)).toMatchObject({ rightOff: 45 }) // a page key, no pointer: the right side
   expect(scrollStep(st, -1, 100, 130).rightOff).toBe(0) // not above the top
   expect(scrollStep({ ...st, rightOff: 79 }, 5, 100, 130).rightOff).toBe(80) // nor past the end
   expect(scrollStep({ ...st, listOff: 40 }, 1, 5, 130).listLimit).toBe(200) // near the end: the next chunk
   expect(scrollStep({ ...st, listOff: 40 }, 1, 5, 100).listLimit).toBe(100) // all drawn already
   expect(scrollStep(st, 1, 5, 130).listLimit).toBe(100)
+  expect(Math.round(scrollStep(st, 0.4, 100, 130).rightOff * 10)).toBe(6) // a touchpad's small move: a part of a row, no jump
 })
 
 test('the charts keep their height through a redraw', async ($, on) => {

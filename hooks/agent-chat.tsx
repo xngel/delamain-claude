@@ -76,6 +76,18 @@ let centerRows = 40
 // the pane there is none, up or down. So the center is drawn between two blank margins and the window held on it,
 // HOLD rows down: every tick, up or down, then asks `ui.scroll`, which moves a column and puts the window back.
 const HOLD = 6
+const memos = new Map<string, { deps: unknown[]; value: unknown }>()
+/**
+ * The last value built under `name` while `deps` are the same: a scroll redraws the center many times a second, and
+ * rebuilding the dashboard each time (its charts' markup with them) made the scrolling jerk.
+ */
+function memo<T>(name: string, deps: unknown[], make: () => T): T {
+  const m = memos.get(name)
+  if (m && m.deps.length === deps.length && m.deps.every((d, i) => d === deps[i])) return m.value as T
+  const value = make()
+  memos.set(name, { deps, value })
+  return value
+}
 let holdAsked = 0 // when the window was last asked back onto the center
 const ROW_PX = 16 // a row on the desktop, in CSS pixels, on the short side: a chart's estimate errs long
 const COL_PX = 8
@@ -624,13 +636,13 @@ function drawCenter($: Api, els: Els, s: Snapshot | null, isRich: boolean, isDes
     a ? el(els, 'Button', { key: 'tab:chat', label: `Chat · ${a.role}`, variant: tab === 'chat' ? 'primary' : 'secondary', onPress: () => setTab('chat') }) : T(els, 'pick an agent on the left for its chat', { key: 'tab:hint', dimColor: true }))
   const body = tab === 'chat' && a
     ? chatBody($, els, chatOf(a), isRich)
-    : [s ? drawDashboard($, els, s, isDesktop) : T(els, 'loading the agents…', { key: 'hint', dimColor: true })]
-  const list = centerList($, els, s)
+    : [s ? memo('dash', [s, isDesktop], () => drawDashboard($, els, s, isDesktop)) : T(els, 'loading the agents…', { key: 'hint', dimColor: true })]
+  const list = memo('list', [s, centerPick, listLimit], () => centerList($, els, s))
   const listCols = listColsOf(centerCols)
   const rightCols = Math.max(20, centerCols - listCols - 2)
   // the view under each head: the pane less the head (and the gap under it)
-  listMax = Math.max(0, Math.ceil(rowsOf(list, listCols) * 1.1) - (centerRows - 3))
-  rightMax = Math.max(0, Math.ceil(rowsOf(body, rightCols) * 1.1) - (centerRows - 4))
+  listMax = Math.max(0, Math.ceil(memo('listRows', [list, listCols], () => rowsOf(list, listCols)) * 1.1) - (centerRows - 3))
+  rightMax = Math.max(0, Math.ceil(memo('rightRows', [body[0], body.length, rightCols], () => rowsOf(body, rightCols)) * 1.1) - (centerRows - 4))
   listOff = Math.min(Math.max(0, listOff), listMax)
   rightOff = Math.min(Math.max(0, rightOff), rightMax)
   const page = (side: 'list' | 'right', dir: 1 | -1): void => {
@@ -671,7 +683,9 @@ export type CenterScroll = { listOff: number; rightOff: number; listMax: number;
  * stays. Keys with no pointer move the right column. Near the list's end the next chunk of agents is drawn.
  */
 export function scrollStep(st: CenterScroll, by: number, column: number | null, total: number): CenterScroll {
-  const step = Math.sign(by) * Math.max(2, Math.round(Math.abs(by) * 2))
+  // a touchpad sends many small moves, a wheel ±1 a tick: rows as asked, a wheel tick 1.5 (parts of a row draw where
+  // the surface can)
+  const step = by * 1.5
   if (column !== null && column >= 0 && column < listColsOf(st.cols)) {
     const listOff = Math.max(0, Math.min(st.listOff + step, st.listMax))
     const more = by > 0 && st.listLimit < total && listOff >= st.listMax - st.rows / 2
@@ -731,9 +745,10 @@ export function registerChat(on: On, d: ChatDeps): void {
   // `$.ui.scroll` passes on.
   on('ui.scroll', { requestId: CENTER }, async ($, e, next) => {
     if (e.origin.kind !== 'person') return next(e)
-    if (e.by) scrollCenter(e.by, e.pointer ? e.pointer.column : null, d.snapshot()?.agents.length ?? 0)
+    if (!e.by) return {}
+    scrollCenter(e.by, e.pointer ? e.pointer.column : null, d.snapshot()?.agents.length ?? 0)
     $.ui.invalidate('ui.render')
-    return next({ ...e, offset: HOLD }) // the window back on the center, whatever moved it
+    return {} // the window stays where it is: the column moved instead
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
