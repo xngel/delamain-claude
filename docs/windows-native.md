@@ -18,10 +18,14 @@ recorded yet. Report what you see.
    System32, which is WSL.
 3. **Claude Code**, either the CLI or the one bundled with Claude Desktop. With no `claude` on `PATH`, Delamain uses
    the newest CLI under `%APPDATA%\Claude\claude-code\` and keeps finding it after Desktop updates (`CLAUDE_BIN=desktop`).
-4. Install the plugin as on other systems ([README](../README.md#start)). Then check the setup: ask the session to
+4. **Sign the CLI in.** A Claude Desktop session signs in through the app, so the bundled CLI may have no login of
+   its own, and every headless agent would end at once with "Not logged in". Run this once in a terminal with the
+   CLI that `hub doctor` names: `claude auth login`. An `ANTHROPIC_API_KEY` in the environment also works.
+5. Install the plugin as on other systems ([README](../README.md#start)). Then check the setup: ask the session to
    run `hub doctor`, or run `python bin\hub doctor` from a checkout. Every line should read `OK` or `WARN`. A `FAIL`
-   line names what is missing, including a `python3` that is only the Store stub.
-5. Optional: `python -m pip install windows-curses` for the full-screen `agent-top`. `agent-top --once` works
+   line names what is missing, including a `python3` that is only the Store stub
+   and a CLI that is not signed in (the `login` line).
+6. Optional: `python -m pip install windows-curses` for the full-screen `agent-top`. `agent-top --once` works
    without it.
 
 Run the tools as `python bin\<tool>` from PowerShell or `cmd`. In Git Bash they also run as `bin/<tool>`.

@@ -41,6 +41,31 @@ def check_claude(cwd):
     return (WARN, old) if old else (OK, cli.describe())
 
 
+def check_login(cwd):
+    """Whether the CLI an agent starts is signed in, as `claude auth status` reports it in the environment an agent
+    started from here gets. A Claude Desktop session signs in through the app: its bundled CLI, run on its own, may
+    have no login of its own, and every headless agent then ends at once with "Not logged in"."""
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        return OK, "ANTHROPIC_API_KEY is set: agents use the API key"
+    try:
+        cli = hc.find_claude(cwd, persist=False)
+    except hc.Failure:
+        cli = None
+    if cli is None:
+        return WARN, "no CLI to ask (see the claude line)"
+    try:
+        r = subprocess.run([cli.path, "auth", "status"], capture_output=True, text=True, timeout=60,
+                           env=hc.child_env(), stdin=subprocess.DEVNULL)
+        state = json.loads(r.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return WARN, "`claude auth status` gave no answer (older CLI?): cannot tell whether agents are signed in"
+    if state.get("loggedIn"):
+        return OK, f"signed in ({state.get('authMethod') or 'unknown method'})"
+    return FAIL, (f"the CLI agents run is not signed in: every agent would end at once with 'Not logged in'. Sign in "
+                  f"once in a terminal: \"{cli.path}\" auth login (a Claude Desktop session signs in through the app, "
+                  "not for the CLI)")
+
+
 def check_codex(cwd):
     path = os.environ.get("CODEX_BIN") or shutil.which("codex")
     return (OK, f"codex at {path}") if path else (OK, "codex not installed (optional: the Claude engine is enough)")
@@ -179,7 +204,8 @@ def _has(module: str) -> bool:
 
 def run(cwd=None) -> int:
     cwd = Path(cwd or os.getcwd()).resolve()
-    checks = [("python", check_python), ("claude", lambda: check_claude(cwd)), ("codex", lambda: check_codex(cwd)),
+    checks = [("python", check_python), ("claude", lambda: check_claude(cwd)),
+              ("login", lambda: check_login(cwd)), ("codex", lambda: check_codex(cwd)),
               ("hooks", check_hook_python), ("home", check_home), ("locks", lambda: check_lock_rules(cwd)),
               ("agents", check_agents), ("worktrees", check_worktrees), ("recall", check_fts),
               ("access", lambda: check_access(cwd)), ("notify", check_notify), ("screen", check_curses)]
