@@ -46,7 +46,8 @@ import hubcore as hc
 
 ORDER = ("hook", "env", "transcript", "job", "desktop", "argv")
 TAIL_BYTES = 4 << 20
-CLAUDE_CMD_RE = re.compile(r"^(?:\S*/)?claude(?:\s|$)|/claude\.app/Contents/MacOS/claude(?:\s|$)")
+CLAUDE_CMD_RE = re.compile(r"^(?:\S*/)?claude(?:\s|$)|/claude\.app/Contents/MacOS/claude(?:\s|$)"
+                           r'|^"?(?:[^"]*[\\/])?claude\.exe"?(?:\s|$)', re.I)  # the last: native Windows
 EFFORT_FLAG_RE = re.compile(r"(?:^|\s)--effort(?:=|\s+)(\S+)")
 SESSION_FLAGS = ("--session-id", "--resume", "-r")
 
@@ -214,6 +215,8 @@ def _names_session(cmd: str, sid: str) -> bool:
 
 
 def argv_effort(sid: str, own: bool) -> tuple:
+    if hc.procs.WINDOWS:
+        return _argv_effort_windows(sid, own)
     if own:  # the nearest claude ancestor of this process
         pid = str(os.getppid())
         for _ in range(12):
@@ -232,6 +235,27 @@ def argv_effort(sid: str, own: bool) -> tuple:
         pid, _, cmd = row.strip().partition(" ")
         if CLAUDE_CMD_RE.search(cmd.strip()) and _names_session(cmd, sid):
             return _argv_reading(pid, cmd.strip())
+    return None, f"no claude process with --session-id/--resume {sid}"
+
+
+def _argv_effort_windows(sid: str, own: bool) -> tuple:
+    """argv_effort() through the Windows API: parent pids from a process snapshot, command lines from the PEB."""
+    if own:
+        parents = {pid: ppid for pid, ppid, _ in hc.procs.process_rows()}
+        pid = os.getppid()
+        for _ in range(12):
+            cmd = (hc.procs.cmdline(pid) or "").strip()
+            if CLAUDE_CMD_RE.search(cmd):
+                return _argv_reading(str(pid), cmd)
+            ppid = parents.get(pid)
+            if not ppid or ppid == pid:
+                break
+            pid = ppid
+        return None, "no claude process among the ancestors of this one"
+    for pid, cmd in (hc.procs.process_table() or {}).items():
+        cmd = (cmd or "").strip()
+        if CLAUDE_CMD_RE.search(cmd) and _names_session(cmd, sid):
+            return _argv_reading(str(pid), cmd)
     return None, f"no claude process with --session-id/--resume {sid}"
 
 

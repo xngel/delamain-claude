@@ -158,6 +158,48 @@ def main() -> int:
     # 7. agent-top text picture
     r = run("agent-top", "--once", "--stage", "stage-a", "--width", "120", env=env, timeout=60)
     check(r.returncode == 0 and "probe" in r.stdout, "agent-top --once renders")
+
+    # 8. hooks on the PowerShell tool and Windows paths (the hook processes, fed as Claude Code feeds them)
+    def hook(name, tool, tool_input, cwd=str(work)):
+        event = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input, "cwd": cwd,
+                 "session_id": "smoke"}
+        r = subprocess.run([sys.executable, str(ROOT / "hooks" / name)], input=json.dumps(event), text=True,
+                           capture_output=True, env=env, timeout=60)
+        return '"deny"' in r.stdout
+    home = os.environ.get("USERPROFILE") or str(Path.home())
+    check(hook("kill_guard.py", "PowerShell", {"command": "Stop-Process -Name claude"}), "kill guard: Stop-Process -Name")
+    check(hook("kill_guard.py", "Bash", {"command": "taskkill //IM node.exe //F"}), "kill guard: taskkill /IM from Bash")
+    check(not hook("kill_guard.py", "PowerShell", {"command": "Stop-Process -Id 4242"}), "kill guard: by pid passes")
+    check(hook("polling_guard.py", "PowerShell", {"command": "while ($true) { gh run view 1; Start-Sleep 20 }"}),
+          "polling guard: PowerShell sleep loop")
+    check(not hook("polling_guard.py", "PowerShell", {"command": "Start-Sleep 3; Test-Path x"}),
+          "polling guard: a short sleep passes")
+    check(hook("scan_guard.py", "PowerShell", {"command": f"Get-ChildItem -Recurse '{home}' -Filter *.py"}),
+          "scan guard: recursive listing of the home")
+    check(hook("scan_guard.py", "Grep", {"pattern": "x", "path": home}), "scan guard: Grep over the home")
+    check(not hook("scan_guard.py", "Grep", {"pattern": "x", "path": str(work)}), "scan guard: a project passes")
+    hooks_cfg = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+    check(any(m.get("matcher") == "Bash|PowerShell" for m in hooks_cfg["hooks"]["PreToolUse"]),
+          "hooks.json routes the PowerShell tool to the shell guards")
+
+    # 9. a sh-syntax command: Git Bash (never WSL's bash), and a timeout ends its children (Job Object)
+    sys.path.insert(0, str(BIN))
+    import procs  # noqa: E402
+    sh = procs.posix_shell()
+    check(sh is None or "system32" not in sh.lower(), f"POSIX shell is not WSL's bash ({sh})")
+    if sh:
+        r = run("await", "--wait", "--timeout", "3s", "--log", str(tmp / "slow.log"), "--", sh, "-c",
+                "sleep 45; echo late", env={**env, "HUB_TAG": "t"}, timeout=60)
+        time.sleep(1)
+        left = [x for x in procs.process_rows() if x[2].lower() == "sleep.exe"
+                and "sleep 45" in (procs.cmdline(x[0]) or "")]
+        check(r.returncode == 3 and not left, "await timeout ends a Git Bash child too")
+    access_py = __import__("access")
+    check("PowerShell(git push *)" in access_py.DENIED["write"], "access write also denies PowerShell(git push *)")
+
+    # 10. Desktop sessions: the process table through the Windows API
+    r = run("agent", "desktop-idle", "--no-gh", "--json", env=env, timeout=90)
+    check(r.returncode == 0 and r.stdout.lstrip().startswith("{"), "agent desktop-idle runs")
     print("OK" if not failed else "FAILED")
     return 1 if failed else 0
 

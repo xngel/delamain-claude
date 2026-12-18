@@ -18,6 +18,7 @@ process), exactly as the POSIX callers already treat an empty `ps`.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import signal
 import subprocess
 import sys
@@ -320,6 +321,67 @@ def kill_group(pgid: int, hard: bool = False) -> bool:
     return r.returncode in (0, 128) or pid_exists(pgid) is False
 
 
+class Job:
+    """Native Windows: a Job Object holding a child and everything it starts, so a timeout can end all of it. Git
+    Bash (msys) children do not show as Windows descendants of the shell, so `taskkill /T` misses them; a job does
+    not. Closing the handle ends the job's processes too (KILL_ON_JOB_CLOSE). On POSIX every method does nothing."""
+
+    def __init__(self, proc=None):
+        self.handle = None
+        if not WINDOWS:
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateJobObjectW.restype = wintypes.HANDLE
+            k32.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+            k32.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+            k32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+            k32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+            k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+
+            class _Basic(ctypes.Structure):
+                _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                            ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                            ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                            ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                            ("SchedulingClass", wintypes.DWORD)]
+
+            class _Extended(ctypes.Structure):
+                _fields_ = [("Basic", _Basic), ("Io", ctypes.c_uint64 * 6), ("ProcessMemoryLimit", ctypes.c_size_t),
+                            ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                            ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+            h = k32.CreateJobObjectW(None, None)
+            if not h:
+                return
+            info = _Extended()
+            info.Basic.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            k32.SetInformationJobObject(h, 9, ctypes.byref(info), ctypes.sizeof(info))  # ExtendedLimitInformation
+            self._k32, self.handle = k32, h
+            if proc is not None:
+                self.add(proc)
+        except Exception:  # noqa: BLE001 — no job: callers fall back to kill_group
+            self.handle = None
+
+    def add(self, proc) -> bool:
+        """Put a Popen child in the job (what it starts from now on follows it)."""
+        if not self.handle:
+            return False
+        return bool(self._k32.AssignProcessToJobObject(self.handle, int(proc._handle)))
+
+    def terminate(self) -> bool:
+        if not self.handle:
+            return False
+        return bool(self._k32.TerminateJobObject(self.handle, 1))
+
+    def close(self) -> None:
+        if self.handle:
+            self._k32.CloseHandle(self.handle)
+            self.handle = None
+
+
 def process_table() -> Optional[dict]:
     """{pid: command line} of every process whose command line can be read (Windows); None when none can."""
     if not WINDOWS:
@@ -332,6 +394,37 @@ def process_table() -> Optional[dict]:
     return out or None
 
 
+def rss_kb(pid: int) -> int:
+    """Windows: the process's working set in KiB (0 when unknown); 0 elsewhere."""
+    if not WINDOWS:
+        return 0
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _Counters(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
+                (n, ctypes.c_size_t) for n in ("PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
+                                               "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
+                                               "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")]
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        k32.K32GetProcessMemoryInfo.argtypes = (wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD)
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        h = k32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return 0
+        try:
+            c = _Counters()
+            c.cb = ctypes.sizeof(c)
+            return int(c.WorkingSetSize // 1024) if k32.K32GetProcessMemoryInfo(h, ctypes.byref(c), c.cb) else 0
+        finally:
+            k32.CloseHandle(h)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def start_time(pid: int) -> Optional[float]:
     """Windows: the process's creation time (epoch seconds), stable for its life; None when unknown."""
     return _win_start(pid) if WINDOWS else None
@@ -340,6 +433,50 @@ def start_time(pid: int) -> Optional[float]:
 def process_rows() -> list:
     """Windows: (pid, ppid, exe name) of every process; [] elsewhere (callers use `ps`)."""
     return _win_rows() if WINDOWS else []
+
+
+_SH_CACHE: list = []
+
+
+def posix_shell() -> Optional[str]:
+    """A POSIX shell for a command written in sh syntax. POSIX: /bin/sh. Native Windows: Git for Windows' bash —
+    $CLAUDE_CODE_GIT_BASH_PATH, else the one next to `git` on PATH, else the default install — never the `bash.exe`
+    of System32, which starts WSL (another machine's filesystem and tools). None when there is none."""
+    if not WINDOWS:
+        return "/bin/sh"
+    if _SH_CACHE:
+        return _SH_CACHE[0]
+    import shutil
+    found = []
+    env = os.environ.get("CLAUDE_CODE_GIT_BASH_PATH")
+    if env:
+        found.append(Path(env))
+    git = shutil.which("git")
+    if git:
+        root = Path(git).resolve().parent.parent  # <Git>\cmd\git.exe or <Git>\bin\git.exe or <Git>\mingw64\bin
+        found += [root / "bin" / "bash.exe", root.parent / "bin" / "bash.exe", root / "usr" / "bin" / "bash.exe"]
+    for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramW6432"), os.environ.get("LOCALAPPDATA")):
+        if base:
+            found += [Path(base) / "Git" / "bin" / "bash.exe", Path(base) / "Programs" / "Git" / "bin" / "bash.exe"]
+    system32 = Path(os.environ.get("SystemRoot") or "C:\\Windows").resolve() / "System32"
+    for cand in found:
+        try:
+            if cand.is_file() and cand.resolve().parent != system32:
+                _SH_CACHE.append(str(cand))
+                return str(cand)
+        except OSError:
+            continue
+    _SH_CACHE.append(None)
+    return None
+
+
+def shell_argv(command: str) -> list:
+    """argv running `command` (sh syntax) through posix_shell(); on Windows without Git Bash through cmd.exe, which
+    reads simple commands (`exit 0`, `python x.py`, `a && b`) the same way."""
+    sh = posix_shell()
+    if sh:
+        return [sh, "-c", command]
+    return [os.environ.get("ComSpec") or "cmd.exe", "/d", "/s", "/c", command]
 
 
 def stop_signals() -> tuple:

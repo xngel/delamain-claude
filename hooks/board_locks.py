@@ -195,7 +195,7 @@ def classify(seg: list[str], rules: dict) -> tuple[str, tuple[str, ...]] | None:
     """(action description, lock kinds it needs) or None for anything else."""
     if not seg:
         return None
-    prog = os.path.basename(seg[0])
+    prog = re.sub(r"(?i)\.exe$", "", os.path.basename(seg[0]))  # `git.exe` on Windows
     args = seg[1:]
     if any(a in ("-h", "--help") for a in args):
         return None
@@ -243,20 +243,33 @@ def blocking_lock(kinds, repo, session_id, locks, board):
     return None
 
 
+_CD_WORDS = ("cd", "set-location", "sl", "chdir", "push-location", "pushd")
+
+
+def powershell_as_shell(command: str) -> str:
+    """A PowerShell command line in the shape segments() reads: `\\` path separators as `/` (POSIX shlex would eat
+    them), script blocks and backtick line continuations as separators / spaces, `-Path` of Set-Location dropped."""
+    command = command.replace("`\r\n", " ").replace("`\n", " ").replace("\\", "/")
+    command = re.sub(r"[{}]", " ; ", command)
+    return re.sub(r"(?i)\b(set-location|sl|push-location|pushd)\s+-(?:literal)?path\b", r"\1", command)
+
+
 def decide(event: dict, board, rules: dict | None = None) -> str | None:
     """Deny reason, or None for no decision."""
-    if event.get("tool_name") != "Bash":
+    if event.get("tool_name") not in ("Bash", "PowerShell"):
         return None
     ti = event.get("tool_input") or {}
     command = ti.get("command")
     if not isinstance(command, str) or ESCAPE_HATCH.search(command):
         return None
+    if event.get("tool_name") == "PowerShell":
+        command = powershell_as_shell(command)
     cwd = event.get("cwd")
     hits = []
     for seg in segments(command):
         if os.path.basename(seg[0]) in _PRINTING:
             continue
-        if seg[0] == "cd" and len(seg) > 1:
+        if seg[0].lower() in _CD_WORDS and len(seg) > 1:
             cwd = os.path.join(cwd or "", os.path.expanduser(seg[1]))
             continue
         c = classify(seg, rules if rules is not None else load_rules(_seg_cwd(seg, cwd)))

@@ -82,7 +82,7 @@ PRUNE_AFTER_DAYS = 30
 DEFAULTS = {"warn": 300_000, "step": 50_000, "block": 500_000}
 DEFAULT_TOOLS = ["Agent", "Task", "SendMessage"]
 DEFAULT_ESCAPE = r"HANDOFF-[^\s/\\'\"`]*\.md|handoff-ok"
-AUTOPILOT_TOOLS = ("Bash", "Write", "Edit", "NotebookEdit", "apply_patch")
+AUTOPILOT_TOOLS = ("Bash", "PowerShell", "Write", "Edit", "NotebookEdit", "apply_patch")
 AUTOPILOT_FILE = re.compile(r"(?:^|[/\\])HANDOFF-[^/\\\s]*\.md$")
 SEPARATORS = (";", "&&", "||", "|", "&")
 BUDGET_KEYS = ("AGENT_HUB_CONTEXT_WARN", "AGENT_HUB_CONTEXT_BLOCK", "AGENT_HUB_CONTEXT_WARN_STEP")
@@ -437,7 +437,7 @@ def observe_grilling(gr, ap, event: str, data: dict, sid: str) -> None:
     skill, source = None, ""
     if event == "PostToolUse" and tool == "Skill":
         skill, source = gr.skill_named(tin.get("skill")), "the Skill tool"
-    elif event == "PostToolUse" and tool == "Bash":
+    elif event == "PostToolUse" and tool in ("Bash", "PowerShell"):
         skill, source = gr.skill_read(tin.get("command")), "the skill's SKILL.md read"
     elif event == "UserPromptSubmit":
         skill, source = gr.prompt_invokes(data.get("prompt")), "the owner's prompt"
@@ -1174,7 +1174,7 @@ def handle(data, hc, state_dir, key, writable=True):
             return
         if hub_stage:
             tin = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
-            if tool == "Bash":
+            if tool in ("Bash", "PowerShell"):
                 passes = handover_command(tin.get("command"), data.get("_desktop_context_native_reads", ()), ("ask",) if at_ceiling else ())
             elif tool == "apply_patch":
                 paths = patch_paths(tin.get("command"))

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Guards on the PowerShell tool.** On Windows Claude Code also runs commands through its PowerShell tool, which the
+  Bash-only hooks and deny rules did not see. The lock board, the kill guard (now also `taskkill /IM`,
+  `Stop-Process -Name`, `Get-Process | Stop-Process`, `wmic … delete`), the polling guard (`Start-Sleep`, sleeping
+  `while` / `do` loops) and the scan guard (the home, a drive root, `~\AppData`, for Grep, Glob, Bash and PowerShell)
+  now read it, and every `--access` deny rule has a `PowerShell(…)` twin. Without the twins a Bash deny rule would
+  silently switch the PowerShell tool off for the run.
+- **Rest of the Windows port.** Reviewer `check` commands and the agy hook probe run through Git Bash (found next to
+  `git`, never WSL's `bash.exe`); a timed-out check or `await` command is ended through a Job Object, which also
+  catches Git Bash children that `taskkill /T` misses. `agent desktop-idle` and `session_effort` read processes,
+  memory and command lines through the Windows API, and find Desktop's session records under `%APPDATA%\Claude`.
 - **Access levels for agents.** `agent spawn --access read|write|manage|full [--approval ask|auto]` turns what an agent
   may do without the owner into a Claude `--disallowedTools` list or a Codex sandbox; network, deletion and spending
   stay the owner's below `full`. The default stays `full` (`AGENT_HUB_ACCESS`). With `ask` the agent registers the
@@ -32,8 +42,7 @@
   **Safety:** on Windows `os.kill(pid, 0)` terminates the process instead of probing it; every tool that imports
   `hubcore` now gets a probe in its place, so a liveness check can no longer kill an agent or the hub's own session.
   The interactive `agent-top` screen needs `windows-curses`; `--once` does not. `tests/windows_native_smoke.py`
-  checks it all against a stand-in CLI. Not yet verified or ported on Windows: the Claude Code
-  hooks (`hooks/*.py`), `desktop_idle`, `session_effort`, and the agy engine.
+  checks it all against a stand-in CLI. Not yet verified on Windows: an agy run end to end.
 
 - **Gemini bench published.** [docs/benchmarks/2026-12-gemini](docs/benchmarks/2026-12-gemini/README.md) holds the
   December 2026 worker trial (score, excess and weighted score per model) and reviewer bench behind the Gemini guidance.

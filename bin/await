@@ -141,7 +141,10 @@ def stop_group(proc: subprocess.Popen) -> str:
     """SIGTERM to the command's process group, then, after the grace, SIGKILL to it whatever the leader did: the
     leader's exit on SIGTERM says nothing about a grandchild that ignores it. Returns "" once the leader is gone, else
     why the command is still running ("EPERM" when a signal was refused, "no exit after SIGKILL"); it never waits for
-    ever."""
+    ever. Native Windows: the command's Job Object is ended first (Git Bash children are not in its process tree)."""
+    job = getattr(proc, "delamain_job", None)
+    if job is not None:
+        job.terminate()
     refused = not signal_group(proc.pid, signal.SIGTERM)
     try:
         proc.wait(timeout=KILL_GRACE_S)
@@ -210,6 +213,8 @@ def run_wait(args, cmd: list, log: Path, on: dict) -> tuple:
             try:
                 proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                         **procs.detached_kwargs())
+                if procs.WINDOWS:
+                    proc.delamain_job = procs.Job(proc)
             except OSError as e:
                 return "FAILED", f"could not start: {e.strerror or e}", False
             finally:

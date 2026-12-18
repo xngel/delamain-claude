@@ -386,16 +386,19 @@ def run_check(command: str, timeout: float, env: Optional[dict] = None) -> tuple
     is the exit of the shell itself; its output goes to a file, so a child that keeps the output open after the shell
     exited cannot hold the answer up. On the timeout the whole group is killed."""
     with tempfile.TemporaryFile() as out:
-        proc = subprocess.Popen(["/bin/sh", "-c", command], stdin=subprocess.DEVNULL, stdout=out,
-                                stderr=subprocess.STDOUT, start_new_session=True, cwd=_check_dir(), env=env)
+        proc = subprocess.Popen(hc.procs.shell_argv(command), stdin=subprocess.DEVNULL, stdout=out,
+                                stderr=subprocess.STDOUT, cwd=_check_dir(), env=env, **hc.procs.detached_kwargs())
+        job = hc.procs.Job(proc)  # native Windows: Git Bash children are not in the shell's process tree
         code: Optional[int]
         try:
             code = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            if not hc.procs.kill_group(proc.pid, hard=True):
+            if not job.terminate() and not hc.procs.kill_group(proc.pid, hard=True):
                 proc.kill()
             proc.wait()
             code = None
+        finally:
+            job.close()
         out.seek(0)
         return code, out.read(4 * OUTPUT_CHARS).decode("utf-8", errors="replace").strip()
 

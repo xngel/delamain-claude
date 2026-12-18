@@ -43,10 +43,28 @@ INSTALL = ["Bash(npm install:*)", "Bash(npm i:*)", "Bash(pnpm add:*)", "Bash(pnp
            "Bash(cargo install:*)", "Bash(go get:*)", "Bash(winget install:*)", "Bash(choco install:*)",
            "Bash(brew install:*)", "Bash(apt install:*)", "Bash(apt-get install:*)"]
 
+# Native Windows: Claude Code's PowerShell tool has rules of its own (a Bash rule does not restrict it), so every
+# Bash rule is mirrored as a PowerShell rule (`PowerShell(git push *)`; aliases such as `rm`, `del`, `iwr` resolve to
+# their cmdlet before matching), plus cmdlets with no Bash counterpart. On Windows with Git Bash a Bash deny rule alone
+# turns the PowerShell tool off for the run; a PowerShell rule keeps it on, guarded the same way.
+PS_NETWORK = ["Invoke-WebRequest", "Invoke-RestMethod", "Start-BitsTransfer", "Enter-PSSession", "New-PSSession"]
+PS_DESTRUCTIVE = ["Remove-Item", "Clear-Content", "Format-Volume", "Clear-RecycleBin"]
+PS_INSTALL = ["Install-Module", "Install-Package", "Install-Script", "Add-AppxPackage"]
+
+
+def _with_powershell(rules: list, extra: list) -> list:
+    mirrored = [f"PowerShell({r[5:-3]} *)" for r in rules if r.startswith("Bash(") and r.endswith(":*)")]
+    out = []
+    for r in rules + mirrored + [f"PowerShell({c} *)" for c in extra]:
+        if r not in out:
+            out.append(r)
+    return out
+
+
 DENIED = {
-    "read": EDIT + NETWORK + DELETE + PUBLISH + INSTALL,
-    "write": NETWORK + DELETE + PUBLISH + INSTALL,
-    "manage": NETWORK + DESTRUCTIVE,
+    "read": _with_powershell(EDIT + NETWORK + DELETE + PUBLISH + INSTALL, PS_NETWORK + PS_DESTRUCTIVE + PS_INSTALL),
+    "write": _with_powershell(NETWORK + DELETE + PUBLISH + INSTALL, PS_NETWORK + PS_DESTRUCTIVE + PS_INSTALL),
+    "manage": _with_powershell(NETWORK + DESTRUCTIVE, PS_NETWORK + PS_DESTRUCTIVE),
     "full": [],
 }
 CODEX_SANDBOX = {"read": "read-only", "write": "workspace-write", "manage": "workspace-write"}

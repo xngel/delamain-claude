@@ -86,7 +86,21 @@ grep -q '^OK   python' $R/doc.out && grep -q '^OK   recall' $R/doc.out; check $?
 check $rc 0 "hub doctor exit 0 on a sound setup"
 AGENT_HUB_NOTIFY=pager $B/hub doctor > $R/doc2.out; check $? 1 "doctor fails an unknown notification channel"
 
-# 7. the guard of bin/procs.py changes nothing on POSIX
+# 7. the PowerShell tool (native Windows) meets the same shell guards; its rules ride along with the Bash ones
+ps_hook(){ printf '{"hook_event_name":"PreToolUse","tool_name":"PowerShell","tool_input":{"command":%s},"cwd":"%s","session_id":"t"}' \
+  "$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$2")" "$W" | python3 $T/../hooks/$1 | grep -q '"deny"'; }
+ps_hook kill_guard.py 'Stop-Process -Name claude'; check $? 0 "kill guard: PowerShell Stop-Process -Name"
+ps_hook kill_guard.py 'Get-Process node | Stop-Process'; check $? 0 "kill guard: Get-Process | Stop-Process"
+ps_hook kill_guard.py 'Stop-Process -Id 42'; check $? 1 "kill guard: a pid passes"
+ps_hook polling_guard.py 'do { Start-Sleep 30 } until (Test-Path done)'; check $? 0 "polling guard: PowerShell wait loop"
+ps_hook polling_guard.py 'Start-Sleep -Milliseconds 500'; check $? 1 "polling guard: a short sleep passes"
+ps_hook polling_guard.py 'gh pr checks 7'; check $? 0 "polling guard: CI status read from PowerShell"
+grep -q '"matcher": "Bash|PowerShell"' $T/../hooks/hooks.json; check $? 0 "hooks.json: shell guards on PowerShell too"
+$B/agent spawn --role a-ps --cwd $W --model haiku --brief $W/b.md --task-class bounded --access write >/dev/null 2>&1
+wait_dead a-ps
+tail -1 $W/argv.log | grep -q 'PowerShell(git push \*)'; check $? 0 "access write: PowerShell(git push *) denied too"
+
+# 8. the guard of bin/procs.py changes nothing on POSIX
 python3 - "$B" <<'PY'
 import os, sys
 sys.path.insert(0, sys.argv[1])

@@ -140,7 +140,9 @@ def hook_controls(cwd, env) -> str | None:
                      "toolCall": {"name": "run_command", "args": args}}
             failure = f"agy PreToolUse hook failed its {decision} control"
             try:
-                reply = subprocess.run(["/bin/sh", "-c", HOOK_COMMAND], input=json.dumps(event), text=True,
+                if hc.procs.posix_shell() is None:  # native Windows without Git Bash: the guard cannot run
+                    return f"{failure}: no POSIX shell (install Git for Windows or set CLAUDE_CODE_GIT_BASH_PATH)"
+                reply = subprocess.run(hc.procs.shell_argv(HOOK_COMMAND), input=json.dumps(event), text=True,
                                        capture_output=True, errors="replace", timeout=12, cwd=cwd, env=probe_env)
             except subprocess.TimeoutExpired:
                 return f"{failure}: timed out after 12 s"

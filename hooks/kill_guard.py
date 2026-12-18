@@ -17,6 +17,10 @@ Denied (foreground and background commands alike):
 
 A segment whose command word is `ssh` runs somewhere else and is not read.
 
+Windows (the Bash tool through Git Bash and the PowerShell tool alike): `taskkill /IM …` or `/FI …` (a name or a filter,
+not `/PID`), `Stop-Process -Name …` (and its aliases `spps` / `kill`), `Get-Process …` piped into `Stop-Process`,
+`Get-CimInstance` / `Get-WmiObject` piped into a terminate, and `wmic process … delete | call terminate`.
+
 The escape marker `# kill-ok: <reason>` (AGENT_HUB_KILL_ESCAPE) lets a deliberate pattern kill through, with the
 reason in the transcript — except a `pkill` with an option or a second pattern after the first pattern: on macOS that
 is never what the command says. Quoted text no shell runs (`git commit -m "… pkill …"`, `grep pkill`) is data, read
@@ -335,6 +339,34 @@ def check(command: str):
     return None
 
 
+SHELL_TOOLS = ("Bash", "PowerShell")
+
+# Windows kills by name or filter. Read over the whole command (case-insensitive, like the shells that run them):
+# quoted data that merely mentions them is rare enough, and the escape comment passes a deliberate one.
+_WIN_KILLS = (
+    (re.compile(r"(?<![\w.-])taskkill(?:\.exe)?\b[^\n;|&]*?\s[/-]{1,2}(?:im|fi)\b", re.I),
+     "`taskkill /IM` or `/FI` — a kill by image name or filter"),
+    (re.compile(r"(?<![\w.-])(?:stop-process|spps|kill)\b[^\n;|]*?\s-(?:name|processname)\b", re.I),
+     "`Stop-Process -Name` — a kill by name"),
+    (re.compile(r"(?<![\w.-])(?:get-process|gps)\b[^\n;]*?\|\s*(?:%\s*\{[^}]*)?(?:stop-process|spps|kill)\b", re.I),
+     "`Get-Process … | Stop-Process` — a kill of whatever the lookup matches"),
+    (re.compile(r"(?<![\w.-])(?:get-ciminstance|get-wmiobject|gcim|gwmi)\b[^\n;]*?\|[^\n;]*?"
+                r"(?:invoke-cimmethod|remove-ciminstance|\.terminate\(|terminate)", re.I),
+     "a CIM/WMI process query piped into a terminate"),
+    (re.compile(r"(?<![\w.-])wmic(?:\.exe)?\s+process\b[^\n;]*?\b(?:delete|call\s+terminate)\b", re.I),
+     "`wmic process … delete` — a kill of whatever the filter matches"),
+)
+
+
+def check_windows(command: str):
+    """(reason, True) of a Windows kill by name or filter, or None."""
+    for rx, what in _WIN_KILLS:
+        m = rx.search(command)
+        if m:
+            return f"This is {what}: `{m.group(0).strip()}`.", True
+    return None
+
+
 def message(reason: str, overridable: bool, escape_word: str) -> str:
     head = ("Killing processes by name or pattern is not run (Delamain kill guard): a pattern matches every process "
             "of yours whose name or command line contains it — other agents, the hub, the desktop app.")
@@ -346,7 +378,7 @@ def message(reason: str, overridable: bool, escape_word: str) -> str:
 
 def decide(event: dict) -> str | None:
     """Return a denial reason using the same policy for each shell tool adapter."""
-    if not isinstance(event, dict) or event.get("tool_name") != "Bash":
+    if not isinstance(event, dict) or event.get("tool_name") not in SHELL_TOOLS:
         return None
     command = (event.get("tool_input") or {}).get("command")
     if not isinstance(command, str):
@@ -360,7 +392,7 @@ def decide(event: dict) -> str | None:
         enabled, escape_word = "on", DEFAULT_ESCAPE
     if enabled.strip().lower() in ("off", "0", "false", "no"):
         return None
-    res = check(command)
+    res = check_windows(command) or (check(command) if event.get("tool_name") == "Bash" else None)
     if not res:
         return None
     reason, overridable = res

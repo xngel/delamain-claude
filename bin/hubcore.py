@@ -1758,9 +1758,13 @@ def shadow_warning(shadowed: list) -> Optional[str]:
 
 
 def sessions_dir() -> Path:
-    """Claude Desktop session metadata (macOS); override with $CLAUDE_SESSIONS_DIR."""
+    """Claude Desktop session metadata (macOS; %APPDATA%\\Claude on Windows); override with $CLAUDE_SESSIONS_DIR."""
     raw = os.environ.get("CLAUDE_SESSIONS_DIR")
-    return Path(raw) if raw else Path.home() / "Library" / "Application Support" / "Claude" / "claude-code-sessions"
+    if raw:
+        return Path(raw)
+    if procs.WINDOWS:
+        return Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "Claude" / "claude-code-sessions"
+    return Path.home() / "Library" / "Application Support" / "Claude" / "claude-code-sessions"
 
 
 def now() -> dt.datetime:

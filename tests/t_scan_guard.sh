@@ -468,7 +468,7 @@ def registered(groups, matcher):
     return [g["matcher"] for g in groups if any("scan_guard.py" in h["command"] for h in g["hooks"]) and g["matcher"] == matcher]
 
 
-check(bool(registered(claude, "Bash")), "hooks.json: scan_guard.py runs on Bash")
+check(bool(registered(claude, "Bash|PowerShell")), "hooks.json: scan_guard.py runs on Bash and PowerShell")
 check(bool(registered(claude, "Grep|Glob")), "hooks.json: scan_guard.py runs on Grep|Glob")
 check(bool(registered(codex, "Bash")), "codex-hooks.json: scan_guard.py runs on Bash (exec_command and its aliases)")
 check(not any("Grep" in g["matcher"] and any("scan_guard" in h["command"] for h in g["hooks"]) for g in codex),

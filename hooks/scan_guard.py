@@ -32,6 +32,11 @@ subshell, as bash runs it: `echo x | cd ~; find .` is a false refusal in zsh); a
 `tar`, `zip`, `chmod -R` and other tools that walk a tree as a side effect, `git -C ~ …`, a path built by a variable or
 a substitution. It is a guard against the habit, not a sandbox.
 
+Native Windows (paths like `C:\\Users\\me`): the same rule for the home (%USERPROFILE%, `~`, `$HOME`, `$env:USERPROFILE`),
+a drive root (`C:\\`), `C:\\Users` and `~\\AppData` — browser profiles, mail and tokens live there. Read for the Grep and
+Glob tools, the Bash tool (`find`, `rg`, `grep -r`, `dir /s` with such a root) and the PowerShell tool (`Get-ChildItem`
+/ `gci` / `dir` / `ls` with `-Recurse`, `rg`, `findstr /s`, `tree`).
+
 Settings (environment, or the hub home's config.json):
   AGENT_HUB_SCAN_GUARD   on | off (default on)
   AGENT_HUB_SCAN_ESCAPE  scan-ok
@@ -621,10 +626,27 @@ def check_tool(name: str, ti: dict, cwd=None):
     """The reason of a denial for a Grep or Glob call, or None. The walk starts at `path` (the session's directory when
     there is none), then at the literal directories a relative Glob pattern names (`repos/**/*.py`); an absolute
     pattern names its own root."""
-    ctx = _Ctx(cwd)
     path, pattern = ti.get("path"), ti.get("pattern")
     if path is not None and not isinstance(path, str):
         return None
+    if os.name == "nt":
+        glob = pattern if name == "Glob" and isinstance(pattern, str) else ""
+        g = glob.replace("\\", "/")
+        if "**" in g and re.match(r"(?i)^(?:[a-z]:|~|\$|/)", g):
+            literal = []
+            for seg in g.split("/"):
+                if any(ch in seg for ch in "*?[{"):
+                    break
+                literal.append(seg)
+            why = win_root_reason("/".join(literal) + ("/" if len(literal) == 1 else ""), cwd)
+            if why:
+                return f"This is Glob with the pattern `{pattern}` — it walks {why}."
+        why = win_root_reason(path if path else ".", cwd)
+        if why:
+            return (f"This is {name} with path `{path}` — it walks {why}." if path else
+                    f"This is {name} with no path: it searches the current directory, which is {why}.")
+        return None
+    ctx = _Ctx(cwd)
     glob = pattern.replace("\x01", "") if name == "Glob" and isinstance(pattern, str) else ""
     if glob.startswith(("~", "/", "$")) and "**" in glob:
         literal = []
@@ -658,6 +680,94 @@ def check_tool(name: str, ti: dict, cwd=None):
     return f"This is {name} with no path: it searches the current directory, which is {why.split(',')[0]}."
 
 
+def _win_home() -> str:
+    return os.environ.get("USERPROFILE") or os.path.expanduser("~")
+
+
+def _win_norm(path: str) -> str:
+    p = path.strip().strip("'\"").replace("\\", "/")
+    for alias in ("$env:USERPROFILE", "${env:USERPROFILE}", "%USERPROFILE%", "$HOME", "${HOME}", "~"):
+        if p.lower() == alias.lower() or p.lower().startswith(alias.lower() + "/"):
+            p = _win_home().replace("\\", "/") + p[len(alias):]
+            break
+    p = re.sub(r"/+", "/", p)
+    if re.fullmatch(r"[A-Za-z]:/?", p):
+        return p[0].lower() + ":/"
+    return p.rstrip("/").casefold()
+
+
+def _win_roots() -> dict:
+    home = _win_norm(_win_home())
+    drive = home[:3] if re.match(r"[a-z]:/", home) else "c:/"
+    return {home: "the home directory", home + "/appdata": "~\\AppData (other apps' data)",
+            drive + "users": "every user's home", drive: "a whole drive"}
+
+
+def win_root_reason(path: str, cwd=None):
+    """Why a Windows path is a refused walk root, or None. A relative path is read from cwd."""
+    if path is None:
+        return None
+    p = path.strip().strip("'\"")
+    if not p or p == ".":
+        p = cwd or ""
+    elif not re.match(r"(?i)^(?:[a-z]:|[\\/]|~|\$|%)", p) and cwd:
+        p = cwd.rstrip("\\/") + "/" + p
+    n = _win_norm(p)
+    if "/" in n and any(ch in n.rsplit("/", 1)[1] for ch in "*?"):  # `C:\\*.txt`: the walk starts at its directory
+        n = _win_norm(n.rsplit("/", 1)[0] + "/")
+    roots = _win_roots()
+    if n in roots:
+        return roots[n]
+    if re.fullmatch(r"[a-z]:/", n):
+        return "a whole drive"
+    return None
+
+
+_WIN_PATH = r"(?:'[^']*'|\"[^\"]*\"|[^\s;|&)]+)"
+_PS_WALKERS = re.compile(r"(?i)(?<![\w.-])(?:get-childitem|gci|dir|ls)\b([^;|\n]*)")
+_WIN_TEXT_WALKERS = re.compile(r"(?i)(?<![\w.-])(?:rg|findstr|tree|find|fd|grep)(?:\.exe)?\b([^;|\n]*)")
+
+
+def check_windows(command: str, cwd=None, powershell: bool = True):
+    """The reason of a denial for a native-Windows walk in a Bash or PowerShell command, or None."""
+    for m in _PS_WALKERS.finditer(command):
+        args = m.group(1)
+        recursive = re.search(r"(?i)\s-r(?:ecurse|ec)?\b|\s/s\b", args)
+        depth = re.search(r"(?i)\s-depth\s+([01])\b", args)
+        if not recursive or depth:
+            continue
+        paths, skip = [], False
+        for x in re.findall(_WIN_PATH, args):
+            if skip:
+                skip = False
+                continue
+            if re.fullmatch(r"(?i)-(?:filter|include|exclude|depth|attributes)", x):
+                skip = True  # its value is not a path
+                continue
+            if x.startswith("-") or re.fullmatch(r"(?i)/[a-z]", x):
+                continue  # a switch (`-Recurse`, `-File`, `/s`, `/b`)
+            paths.append(x)
+        paths = paths or ["."]
+        for x in paths:
+            why = win_root_reason(x, cwd)
+            if why:
+                return f"This is `{m.group(0).strip()[:120]}` — it walks {why}."
+    for m in _WIN_TEXT_WALKERS.finditer(command):
+        name = m.group(0).split()[0].lower().removesuffix(".exe")
+        args = m.group(1)
+        if name == "findstr" and not re.search(r"(?i)\s/s\b", args):
+            continue
+        if name == "grep" and not re.search(r"\s-(?:\w*[rR]\w*|-recursive)\b", args):
+            continue
+        words = re.findall(_WIN_PATH, args)
+        for x in words:
+            if re.match(r"(?i)^(?:[a-z]:[\\/]?|~|\$env:userprofile|\$home|%userprofile%)", x.strip("'\"")):
+                why = win_root_reason(x, cwd)
+                if why:
+                    return f"This is `{m.group(0).strip()[:120]}` — it walks {why}."
+    return None
+
+
 def message(reason: str, escape_word: str, tool: bool = False) -> str:
     head = ("A walk of the home directory or `/` is not run (Delamain scan guard): it enters other apps' data "
             "(~/Library: Mail, Messages, Safari, Containers), and macOS then asks again to allow access to \"data from "
@@ -677,10 +787,10 @@ def main() -> int:
     if not isinstance(event, dict):
         return 0
     name, ti = event.get("tool_name"), event.get("tool_input") or {}
-    if not isinstance(ti, dict) or name not in ("Bash", "Grep", "Glob"):
+    if not isinstance(ti, dict) or name not in ("Bash", "PowerShell", "Grep", "Glob"):
         return 0
     command = ti.get("command")
-    if name == "Bash" and not isinstance(command, str):
+    if name in ("Bash", "PowerShell") and not isinstance(command, str):
         return 0
     cwd = event.get("cwd")
     try:
@@ -692,11 +802,13 @@ def main() -> int:
         enabled, escape_word = "on", DEFAULT_ESCAPE
     if enabled.strip().lower() in ("off", "0", "false", "no"):
         return 0
-    if name == "Bash":
+    if name in ("Bash", "PowerShell"):
         tail = r"\b" if re.match(r"\w", escape_word[-1:]) else ""
         if re.search(r"#\s*" + re.escape(escape_word) + tail, command):
             return 0
-        reason = check(command, cwd)
+        reason = check_windows(command, cwd) if os.name == "nt" else None
+        if not reason and name == "Bash":
+            reason = check(command, cwd)
     else:
         reason = check_tool(name, ti, cwd)
     if not reason:
@@ -704,7 +816,7 @@ def main() -> int:
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",
-        "permissionDecisionReason": message(reason, escape_word, name != "Bash"),
+        "permissionDecisionReason": message(reason, escape_word, name not in ("Bash", "PowerShell")),
     }}, ensure_ascii=False))
     return 0
 

@@ -77,7 +77,15 @@ def proc_name(comm: str) -> str:
 
 
 def process_table() -> Optional[dict]:
-    """{pid: Proc} of every process, or None when `ps` is unusable."""
+    """{pid: Proc} of every process, or None when `ps` is unusable (native Windows: the Windows API)."""
+    if hc.procs.WINDOWS:
+        table = {}
+        for pid, ppid, exe in hc.procs.process_rows():
+            if not pid:
+                continue
+            name = exe[:-4] if exe.lower().endswith(".exe") else exe
+            table[pid] = Proc(ppid, hc.procs.rss_kb(pid), hc.procs.start_time(pid) or 0.0, proc_name(name))
+        return table or None
     try:
         res = subprocess.run(["ps", "-ww", "-axo", "pid=,ppid=,rss=,lstart=,comm="], capture_output=True, text=True,
                              timeout=PS_TIMEOUT_S, env=dict(os.environ, LC_ALL="C"), stdin=subprocess.DEVNULL)

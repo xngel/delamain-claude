@@ -447,7 +447,9 @@ agent presets [--cwd DIR]                        names, one line each, default a
 engine's own controls: a `--disallowedTools` list for Claude (edits at `read`; network, deletion, push, PRs and installs
 below `manage`; network fetches, destructive deletes and force push at `manage`) and the Codex sandbox (`read-only` at
 `read`, `workspace-write` at `write` and `manage`). It is a guardrail over the agent's tool calls, not a sandbox.
-`--approval ask` (default) tells the agent to register a needed action with `ask add` and journal `BLOCKED`; `auto`
+Every Bash rule has a `PowerShell(…)` twin for Claude Code's PowerShell tool on Windows
+(plus `Remove-Item`, `Invoke-WebRequest`, `Install-Module` and the like); the shell guards (lock board, kill, polling
+and scan guards) read that tool's commands too. `--approval ask` (default) tells the agent to register a needed action with `ask add` and journal `BLOCKED`; `auto`
 to skip it and list it in its report. The table and the patterns: [bin/access.py](../bin/access.py). agy runs only at
 `full`. A preset (`templates/roles/`, overridden by `<repo>/.agent-hub/roles/` and `<hub home>/roles/`) puts its role
 text before the brief in the agent's prompt and fills `--access` and `--task-class` when the hub gives none; the hub

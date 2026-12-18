@@ -27,6 +27,11 @@ quoted argument is data — `git commit -m "… sleep 5m …"`, `grep "sleep 5m"
 process substitution (`bash <(echo '…')`), `eval "$(…)"`, a script written and run in one command and the `-c` / `-e`
 strings of interpreters (`python3 -c "os.system('sleep 300')"`, `perl -e`, `node -e`) are not looked into.
 
+The PowerShell tool (native Windows) gets the same three rules, read with PowerShell's syntax: `Start-Sleep` (and its
+aliases `sleep`, `timeout /t`) longer than AGENT_HUB_POLL_MAX_SLEEP; a `while` / `do … while|until` loop that sleeps (no
+upper bound), or a `for` / `1..N | %` loop above AGENT_HUB_POLL_MAX_BOUNDED_WAIT; and the CI status patterns above.
+Text in single- or double-quoted strings is data.
+
 Settings (environment, the repository's .agent-hub/config.json, or the hub home's config.json):
   AGENT_HUB_POLL_GUARD              on | off (default on)
   AGENT_HUB_POLL_MAX_SLEEP          30      AGENT_HUB_POLL_MAX_BOUNDED_WAIT  90
@@ -644,6 +649,62 @@ def check(command: str, background: bool, cfg: Config):
     return ("ci", r) if r else None
 
 
+_PS_STRING = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"`]|`.)*\"")
+_PS_SLEEP = re.compile(r"(?<![\w.-])(?:start-sleep|sleep)(?![\w-])((?:\s+-\w+)*)\s+(-?[\d.]+)((?:\s+-\w+)*)", re.I)
+_PS_TIMEOUT = re.compile(r"(?<![\w.-])timeout(?:\.exe)?\s+/t\s+(-?\d+)", re.I)
+_PS_OPEN_LOOP = re.compile(r"(?<![\w.-])(?:while\s*\(|do\s*\{)", re.I)
+_PS_FOR = re.compile(r"(?<![\w.-])for\s*\([^;]*;[^;]*?-(?:lt|le)\s*(\d+)", re.I)
+_PS_RANGE = re.compile(r"(?<![\w.])(\d+)\s*\.\.\s*(\d+)\s*\|\s*(?:%|foreach-object)", re.I)
+_PS_FOREACH_RANGE = re.compile(r"(?<![\w.-])foreach\s*\([^)]*\bin\s+(\d+)\s*\.\.\s*(\d+)", re.I)
+
+
+def _ps_sleeps(code: str) -> list:
+    """Seconds of each sleep in PowerShell code (quoted strings already blanked)."""
+    out = []
+    for m in _PS_SLEEP.finditer(code):
+        flags = (m.group(1) + m.group(3)).lower()
+        try:
+            v = float(m.group(2))
+        except ValueError:
+            continue
+        out.append(v / 1000 if re.search(r"-m(?:s|illi\w*)?\b", flags) else v)
+    for m in _PS_TIMEOUT.finditer(code):
+        v = int(m.group(1))
+        out.append(float("inf") if v < 0 else float(v))
+    return out
+
+
+def check_powershell(command: str, background: bool, cfg: Config):
+    """check() for the PowerShell tool: (kind, reason) of a denial, or None."""
+    if background or not cfg.enabled or cfg.escape.search(command):
+        return None
+    code = _PS_STRING.sub("''", command)
+    sleeps = _ps_sleeps(code)
+    if sleeps:
+        longest = max(sleeps)
+        if _PS_OPEN_LOOP.search(code):
+            return "wait", (f"This is a `while` / `do` loop that sleeps ({longest:g} s a round) with no upper bound — "
+                            "a foreground poll.")
+        rounds = None
+        m = _PS_FOR.search(code)
+        if m:
+            rounds = int(m.group(1))
+        for rx in (_PS_RANGE, _PS_FOREACH_RANGE):
+            m = rx.search(code)
+            if m:
+                rounds = abs(int(m.group(2)) - int(m.group(1))) + 1
+        if rounds is not None and rounds * longest > cfg.max_bounded:
+            return "wait", (f"This loop waits up to {rounds} × {longest:g} s, above "
+                            f"AGENT_HUB_POLL_MAX_BOUNDED_WAIT ({cfg.max_bounded:g} s).")
+        if rounds is None and longest > cfg.max_sleep:
+            return "wait", (f"This is a {longest:g} s sleep, above AGENT_HUB_POLL_MAX_SLEEP ({cfg.max_sleep:g} s).")
+    try:
+        r = ci_reason(code.replace("`\n", " "), cfg)
+    except Exception:  # noqa: BLE001 — fail-open
+        r = None
+    return ("ci", r) if r else None
+
+
 def message(kind: str, reason: str, cfg: Config) -> str:
     head = ("Waiting in the foreground is not run (Delamain polling guard)." if kind == "wait" else
             "Reading CI status by hand in the foreground is not run (Delamain polling guard): every such read is "
@@ -661,7 +722,7 @@ def main() -> int:
         event = json.load(sys.stdin)
     except ValueError:
         return 0
-    if not isinstance(event, dict) or event.get("tool_name") != "Bash":
+    if not isinstance(event, dict) or event.get("tool_name") not in ("Bash", "PowerShell"):
         return 0
     ti = event.get("tool_input") or {}
     command = ti.get("command")
@@ -676,7 +737,7 @@ def main() -> int:
     except Exception:  # noqa: BLE001 — without the plugin's bin/ the built-in defaults still apply
         hc = None
     cfg = Config(cwd=event.get("cwd"), hc=hc)
-    res = check(command, background, cfg)
+    res = (check_powershell if event.get("tool_name") == "PowerShell" else check)(command, background, cfg)
     if res:
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
