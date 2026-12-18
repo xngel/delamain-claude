@@ -6,9 +6,15 @@
   into the inbox of a live agent, a resume of a finished one) and a two-press `stop`. A new chat pane per agent shows
   its whole conversation, run by run, from the new `agent chat ROLE --json`: its brief and messages, its text, tool
   calls that unfold into their input and output, refusals and run ends, with the same controls. A band above the
-  prompt lists the working agents and opens their chats. `/agent-top --full` opens a control center over the whole
-  window: agent cards on the left, the picked agent's chat on the right. On Windows the mod now runs the plugin's
-  Python tools through `python`, which it could not start before.
+  prompt lists the working agents and opens their chats. `/agent-top --full` (or `full` beside the footer counts)
+  opens a control center over the whole window: a dashboard on top (key figures, what needs attention, charts of the
+  agents over time, states, the last 24 h, plan limits against their pace, spend, models and context, the stages,
+  questions, locks and journal; spend per hour, failure causes, tools, resumes, plan progress per stage and when a
+  plan window runs out at the current pace, from the new `agent-top --json --stats`), agent cards on the left, the
+  picked agent's chat on the right. On Windows the mod now runs the plugin's Python tools through `python`, which it
+  could not start before.
+- **Type checks pass.** `claude plugin validate --strict` is clean again: the mod's tests and `/broadcast` no longer
+  index arrays without a guard.
 - **Guards on the PowerShell tool.** On Windows Claude Code also runs commands through its PowerShell tool, which the
   Bash-only hooks and deny rules did not see. The lock board, the kill guard (now also `taskkill /IM`,
   `Stop-Process -Name`, `Get-Process | Stop-Process`, `wmic … delete`), the polling guard (`Start-Sleep`, sleeping

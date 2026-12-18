@@ -2715,6 +2715,7 @@ def main(argv: list) -> int:
     p.add_argument("--all", action="store_true", help="also finished agents older than 24 h and the archive folders of old runs")
     p.add_argument("--once", action="store_true", help="print a text picture and exit")
     p.add_argument("--json", action="store_true", help="the same data as JSON, for scripts")
+    p.add_argument("--stats", action="store_true", help="with --json: add `stats` (cost per hour, tools, resumes, plan progress) for the Desktop dashboard")
     p.add_argument("--widget", action="store_true", help="HTML fragment of the snapshot, for scripts")
     p.add_argument("--agent", help="with --once/--json: card and feed of this agent (role or folder name)")
     p.add_argument("--lines", type=int, help="with --once --agent: feed lines (default 25)")
@@ -2737,7 +2738,11 @@ def main(argv: list) -> int:
         if a.widget:
             sys.stdout.write(render_widget(snap))
         elif a.json:
-            print(json.dumps(snapshot_json(snap, coll, a.agent, 40 if a.feed is None else a.feed), ensure_ascii=False, indent=1, default=str))
+            out = snapshot_json(snap, coll, a.agent, 40 if a.feed is None else a.feed)
+            if a.stats:
+                import agent_stats
+                out["stats"] = agent_stats.stats(out["agents"], out["stage_info"])
+            print(json.dumps(out, ensure_ascii=False, indent=1, default=str))
         else:
             width = a.width or shutil.get_terminal_size((100, 24)).columns
             sys.stdout.write(render_once(snap, coll, max(40, width), a.agent, next(x for x in (a.lines, a.feed, 25) if x is not None)))

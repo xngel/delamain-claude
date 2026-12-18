@@ -1,5 +1,6 @@
 // Tests of the agent-top mod (run: `claude plugin test hooks`, a Claude Code with mods). `process.run` is stubbed with
 // fixture JSON of `agent-top --json`; nothing reads real agents. Each test loads the module afresh.
+import { activitySvg, attention, barsSvg, costHourSvg, donutSvg, failureCauses, limitEta, limitsSvg, modelsSvg, progressSvg, resumeRows, stageLabel, tiles, timelineSvg, toolRows } from './agent-dashboard'
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, TestBody } from 'claude-code/testing'
 
@@ -87,7 +88,7 @@ const DONE = { subtype: 'success', is_error: false, text: 'all green' }
 test('unknown and interrupted native actors keep their identity, labels and counts without death toasts', async () => {
   const before = parseSnapshot(snapshot([agent()]), 0)
   const unknown = parseSnapshot(snapshot([agent({ state: 'unknown', alive: false, action: null })]), 0)
-  const a = unknown.agents[0]
+  const a = unknown.agents[0]!
   expect(a.state).toBe('unknown')
   expect(glyphOf(a)).toBe('?')
   expect(colorOf(a)).toBe('yellow')
@@ -97,7 +98,7 @@ test('unknown and interrupted native actors keep their identity, labels and coun
   expect(notices(remember(before), unknown)).toEqual([])
   const stopped = parseSnapshot(snapshot([agent({ state: 'stopped', alive: false, action: null,
     result: { subtype: 'stopped', is_error: false, text: 'user interrupted' } })]), 0)
-  const s = stopped.agents[0]
+  const s = stopped.agents[0]!
   expect(s.state).toBe('stopped')
   expect(glyphOf(s)).toBe('■')
   expect(badgeOf(s).label).toBe('STOPPED')
@@ -108,13 +109,14 @@ test('unknown and interrupted native actors keep their identity, labels and coun
   expect(statusText(unknown)).toContain('? 1')
   expect(statusText(stopped)).toContain('■ 1')
   const expired = parseSnapshot(snapshot([agent({ state: 'unknown', expired: true, alive: false, result: null })]), 0)
-  expect(expired.agents[0].state).toBe('unknown')
-  expect(expired.agents[0].expired).toBe(true)
-  expect(expired.agents[0].result).toBeNull()
-  expect(nowText(expired.agents[0])).toBe('unknown observation expired; no completion notice')
+  const x = expired.agents[0]!
+  expect(x.state).toBe('unknown')
+  expect(x.expired).toBe(true)
+  expect(x.result).toBeNull()
+  expect(nowText(x)).toBe('unknown observation expired; no completion notice')
   expect(notices(remember(unknown), expired)).toEqual([])
   const future = parseSnapshot(snapshot([agent({ state: 'future-native-state', alive: false })]), 0)
-  expect(future.agents[0].state).toBe('unknown')
+  expect(future.agents[0]?.state).toBe('unknown')
 })
 
 test('native actors first seen unknown toast each terminal outcome once without needing a run count', async () => {
@@ -1597,7 +1599,8 @@ test('Stages rows fit the body at 23 to 76 columns, inline and docked, idle, arm
   await run($)
   const wide: string[] = []
   const prefixes = ['stage:', 'act:', 'closed:', 'close-']
-  const measure = async (ui: Awaited<ReturnType<typeof $.ui.mount>>, tag: string, inner: number) => {
+  // only what measuring reads: the Boxes found (each element's own Mounted type differs per surface and component)
+  const measure = async (ui: { findAll(q: { type: 'Box' }): Promise<{ key?: string }[]> }, tag: string, inner: number) => {
     for (const b of await ui.findAll({ type: 'Box' })) {
       const k = b.key ?? ''
       if (prefixes.some(p => k.startsWith(p)) && cells(b) > inner) wide.push(`${tag}: ${k} takes ${cells(b)} > ${inner}`)
@@ -2117,10 +2120,205 @@ test('/agent-top --full opens the control center over the whole window: cards on
   const center = opened.find(o => o.id === 'delamain-center')
   expect(center?.placement).toBe('full')
   const pane = await $.ui.mount({ ...PANE, requestId: 'delamain-center', props: { ...PANE.props, placement: 'full', bodyColumns: 160 }, surface: 'desktop' })
-  const drawn = JSON.stringify(await pane.drawn())
-  expect(drawn).toContain('1 working')
-  expect(drawn).toContain('Build the thing')
+  let drawn = JSON.stringify(await pane.drawn())
+  expect(drawn).toContain('● 1 ✓ 0 ✗ 0 · 1 agents') // the list's head
+  expect(drawn).toContain('"width":"17%"') // a narrow column
+  expect(drawn).toContain('Dashboard') // the right side opens on the dashboard
+  expect(drawn).not.toContain('Brief · run 1')
+  await pane.press({ key: 'pick:stage-a/worker' }) // a pick opens its chat
+  drawn = JSON.stringify(await pane.drawn())
+  expect(drawn).toContain('Chat · worker')
   expect(drawn).toContain('Brief · run 1')
-  expect(drawn).toContain('context 26%')
+  expect(drawn).not.toContain('Needs attention')
+  await pane.unmount()
+})
+
+test('the footer has a `full` button left of the counts: a press opens the control center over the whole window', async ($, on) => {
+  const clock = mock.clock(on)
+  const opened: Row[] = []
+  on('command.register', REGISTERED)
+  on('session.surfaces', () => ({ value: ['desktop'] }))
+  on('session.info', () => ({ value: { platform: 'windows' } }) as never)
+  on('ui.panes', () => ({ value: [] }))
+  on('ui.open', ($, e) => (opened.push({ ...e }), { value: { isPlaced: true } }))
+  on('ui.scroll', () => ({}))
+  on('ui.toast', DONE_VOID)
+  on('ui.status', DONE_VOID)
+  on('process.run', ($, e) => ran(e.argv.includes('chat') ? CHAT_JSON(true) : snapshot([agent()])))
+  on('session.start', () => ({ cwd: '/work' }))
+  await $.session.start({ surface: 'desktop', isInteractive: true, cwd: '/work' })
+  await clock.advance(3000)
+  const ui = await $.ui.mount({ ...FOOTER(['focus']), surface: 'desktop' })
+  expect((await ui.find({ key: 'agent-top-full' }))?.type).toBe('Button')
+  await ui.press({ key: 'agent-top-full' })
+  expect(opened.find(o => o.id === 'delamain-center')?.placement).toBe('full')
+  await ui.unmount()
+})
+
+// ---------------------------------------------------------------- the dashboard on top of the control center
+
+const DASH_AGENTS = (): Row[] => [
+  agent({ role: 'w1', dir_name: 'w1', started_at: '2026-10-04T11:00:00+00:00', last_event_at: '2026-10-04T11:59:00+00:00', ctx_window: 200000 }),
+  agent({ role: 'q1', dir_name: 'q1', quiet: true, started_at: '2026-10-04T10:30:00+00:00', last_event_at: '2026-10-04T11:40:00+00:00' }),
+  agent({ role: 'd1', dir_name: 'd1', state: 'done', alive: false, pid: null, action: null, result: DONE, cost_usd: 0.5, started_at: '2026-10-04T09:00:00+00:00', last_event_at: '2026-10-04T09:30:00+00:00' }),
+  agent({ role: 'f1', dir_name: 'f1', state: 'error', alive: false, pid: null, action: null, last_text: 'tests failed: 3 of 12', started_at: '2026-10-04T08:00:00+00:00', last_event_at: '2026-10-04T08:10:00+00:00' }),
+]
+const DASH_EXTRA: Row = {
+  questions: { 'stage-a': { open: 2, overdue: 1, line: 'stage-a — open 2, overdue 1', items: ['Q-1 [stage-a] open — merge?'], ids: ['Q-1', 'Q-2'] } },
+  spend: { 'stage-a': { agents_usd: 1.25, hub_usd: null } },
+  limit_pace: { claude: { level: 'over', used: 70, expected: 40, resets_at: 1797619200, text: 'Claude 7d 70% used at 40% of the window — ahead of pace' } },
+  limits: { info: { unifiedWindows: { five_hour: { utilization: 0.9, resetsAt: 1797619200 }, seven_day: { utilization: 0.7, resetsAt: 1798023600 } } }, seen_at: 0 },
+  journal_tail: [{ stage: 'stage-a', time: '11:58', tag: 'w1', text: 'DONE part one' }],
+  desktop_idle: { summary: '0 idle ≥ 12 h, holding 0 MB', holding_rss_kb: 0, candidate_ids: [] },
+}
+
+test('dashboard figures: tiles, attention most urgent first, stage labels tell two homes apart', () => {
+  const s = parseSnapshot(snapshot(DASH_AGENTS(), DASH_EXTRA), 0)
+  const t = Object.fromEntries(tiles(s).map(x => [x.key, x]))
+  expect(t.working?.value).toBe('2')
+  expect(t.working?.sub).toBe('1 quiet')
+  expect(t.done?.sub).toBe('50% success')
+  expect(t.failed?.value).toBe('1')
+  expect(t.spend?.value).toBe('$1.25')
+  expect(t.questions?.sub).toBe('1 overdue')
+  expect(t.plan?.value).toBe('90%')
+  expect(t.runtime?.value).toBe('20m') // median of 30 m and 10 m
+  const att = attention(s).map(a => a.key)
+  expect(att[0]).toBe('q:stage-a')
+  expect(att).toContain('pace:claude')
+  expect(att).toContain('quiet:stage-a/q1')
+  expect(att.some(k => k === 'fail:stage-a/f1')).toBe(true)
+  expect(attention(s).find(a => a.key === 'fail:stage-a/f1')?.text).toContain('tests failed: 3 of 12')
+  expect(stageLabel('stage-a · /tmp/w2/home')).toBe('stage-a·w2')
+  expect(stageLabel('stage-a')).toBe('stage-a')
+  expect(stageLabel('stage-a · C:\\Temp\\delamain-win-urg9m7yk\\home')).toBe('stage-a·…urg9m7yk')
+})
+
+test('dashboard charts are SVG with their marks: the timeline lanes, the donut, the hours, the limits with the pace mark', () => {
+  const s = parseSnapshot(snapshot(DASH_AGENTS(), DASH_EXTRA), 0)
+  const tl = timelineSvg(s)
+  expect(tl.startsWith('<svg')).toBe(true)
+  expect((tl.match(/<title>/g) ?? []).length).toBe(4) // one bar per agent with a start
+  expect(tl).toContain('f1 · failed')
+  expect(tl).toContain('now')
+  expect(donutSvg(s)).toContain('working 1')
+  expect(activitySvg(s)).toContain('started')
+  expect(limitsSvg(s)).toContain('expected at this point of the window: 40%')
+  expect(modelsSvg(s)).toContain('50% ok')
+  expect(barsSvg([], 470, undefined, 'nothing here')).toContain('nothing here')
+  for (const x of [tl, donutSvg(s), activitySvg(s), limitsSvg(s), modelsSvg(s)]) expect(x.length).toBeLessThan(131072)
+})
+
+test('the control center draws the dashboard on top: Svg charts on the desktop, tiles and tables alone on the terminal; the tabs switch to a chat and back', async ($, on) => {
+  mock.clock(on)
+  const opened: Row[] = []
+  on('command.register', REGISTERED)
+  on('session.surfaces', () => ({ value: ['desktop'] }))
+  on('session.info', () => ({ value: { platform: 'macos' } }) as never)
+  on('ui.panes', () => ({ value: [] }))
+  on('ui.open', ($, e) => (opened.push({ ...e }), { value: { isPlaced: true } }))
+  on('ui.scroll', () => ({}))
+  on('ui.toast', DONE_VOID)
+  on('ui.status', DONE_VOID)
+  on('process.run', ($, e) => ran(e.argv.includes('chat') ? CHAT_JSON(true) : snapshot(DASH_AGENTS(), DASH_EXTRA)))
+  await run($, '--full', 'agent-top')
+  const mount = (surface: 'desktop' | 'terminal') =>
+    $.ui.mount({ ...PANE, requestId: 'delamain-center', props: { ...PANE.props, placement: 'full', bodyColumns: 160 }, surface })
+  const desk = await mount('desktop')
+  const d = JSON.stringify(await desk.drawn())
+  expect(d).toContain('Dashboard')
+  expect(d).toContain('Needs attention')
+  expect((d.match(/"type":"Svg"/g) ?? []).length).toBe(12) // plan, timeline, states, 24 h, limits, spend, models, context, per hour, causes, tools, resumes
+  expect(d).toContain('DONE part one')
+  expect(d).toContain('0 idle ≥ 12 h')
+  await desk.press({ key: 'pick:stage-a/w1' })
+  expect(JSON.stringify(await desk.drawn())).not.toContain('Needs attention') // the chat tab
+  await desk.press({ key: 'tab:dashboard' })
+  expect(JSON.stringify(await desk.drawn())).toContain('Needs attention')
+  await desk.unmount()
+  const term = await mount('terminal')
+  const tt = JSON.stringify(await term.drawn())
+  expect(tt).toContain('Needs attention')
+  expect(tt).not.toContain('"type":"Svg"')
+  await term.unmount()
+})
+
+const STATS: Row = {
+  hourly_cost: Array.from({ length: 24 }, (_, i) => ({ hour: 1797540000 + i * 3600, usd: i === 23 ? 0.75 : i === 20 ? 0.25 : 0 })),
+  tools: [{ tool: 'Bash', count: 30 }, { tool: 'Edit', count: 10 }],
+  resumes: { runs: 10, resumes: 3, by_reason: { message: 2, quota: 1 }, agents: [{ stage: 'stage-a', role: 'w1', resumes: 2 }] },
+  progress: { 'stage-a': { source: 'progress report 2026-10-04', counts: { done: 3, review: 1, planned: 4, dropped: 1 }, total: 8, done: 3 } },
+}
+
+test('dashboard extras: limit run-out at the current pace, spend per hour, resumes, tools, failure causes, plan progress', () => {
+  const extra = { ...DASH_EXTRA, stats: STATS, limit_pace: { claude: { level: 'over', used: 70, expected: 40, resets_at: 1798023600, eta: 1797900000, text: 'ahead' }, codex: { level: 'stale', used: 100, expected: null, resets_at: 1797922574, eta: null, text: 'used up' } } }
+  const agents = [...DASH_AGENTS(), agent({ role: 'n1', dir_name: 'n1', state: 'error', alive: false, pid: null, action: null, last_text: 'Not logged in · Please run /login' }), agent({ role: 'k1', dir_name: 'k1', state: 'dead', alive: false, pid: null, action: null, last_text: '' })]
+  const s = parseSnapshot(snapshot(agents, extra), 0)
+  const eta = limitEta(s)
+  expect(eta.find(e => e.key === 'claude')?.isBefore).toBe(true)
+  expect(eta.find(e => e.key === 'claude')?.text).toContain('before the reset')
+  expect(eta.find(e => e.key === 'codex')?.text).toContain('used up')
+  const t = Object.fromEntries(tiles(s).map(x => [x.key, x]))
+  expect(t.eta?.value).toBe('runs out')
+  expect(t.resumes?.value).toBe('3')
+  expect(t.resumes?.sub).toContain('most: w1 2×')
+  expect(t.today?.value).toBe('$1.00')
+  expect(costHourSvg(s)).toContain('24 h: $1.00')
+  expect(toolRows(s)[0]).toMatchObject({ label: 'Bash', text: '30 · 75%' })
+  expect(resumeRows(s)[0]?.text).toBe('2×')
+  const causes = Object.fromEntries(failureCauses(s).map(c => [c.label, c.value]))
+  expect(causes['not signed in']).toBe(1)
+  expect(causes['tests or build failed']).toBe(1)
+  expect(causes['killed or died']).toBe(1)
+  const plan = progressSvg(s)
+  expect(plan).toContain('3/8 done · 38% · progress report 2026-10-04')
+  expect(plan).toContain('review: 1')
+  expect(plan).not.toContain('dropped: 1') // out of the scope, not drawn
+  const none = parseSnapshot(snapshot(agents, DASH_EXTRA), 0)
+  expect(progressSvg(none)).toContain('no plan yet')
+  expect(tiles(none).some(x => x.key === 'resumes')).toBe(false) // no --stats: no tile
+})
+
+test('the control center asks agent-top for --stats while it is open, and only then', async ($, on) => {
+  const clock = mock.clock(on)
+  const calls: string[][] = []
+  on('command.register', REGISTERED)
+  on('session.surfaces', () => ({ value: ['desktop'] }))
+  on('session.info', () => ({ value: { platform: 'macos' } }) as never)
+  on('ui.panes', () => ({ value: [] }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.scroll', () => ({}))
+  on('ui.toast', DONE_VOID)
+  on('ui.status', DONE_VOID)
+  on('process.run', ($, e) => (calls.push([...e.argv]), ran(e.argv.includes('chat') ? CHAT_JSON(true) : snapshot([agent()], { stats: STATS }))))
+  await run($, '', 'agent-top')
+  expect(calls.some(c => c.includes('--stats'))).toBe(false)
+  await run($, '--full', 'agent-top')
+  await clock.advance(3100)
+  expect(calls.some(c => c.includes('--stats'))).toBe(true)
+})
+
+test('the control center list is as tall as the window: it pages with ↑ / ↓ instead of growing', async ($, on) => {
+  mock.clock(on)
+  const many = Array.from({ length: 30 }, (_, i) => agent({ role: `a${i}`, dir_name: `a${i}` }))
+  on('command.register', REGISTERED)
+  on('session.surfaces', () => ({ value: ['desktop'] }))
+  on('session.info', () => ({ value: { platform: 'macos' } }) as never)
+  on('ui.panes', () => ({ value: [] }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.scroll', () => ({}))
+  on('ui.toast', DONE_VOID)
+  on('ui.status', DONE_VOID)
+  on('process.run', ($, e) => ran(e.argv.includes('chat') ? CHAT_JSON(true) : snapshot(many)))
+  await run($, '--full', 'agent-top')
+  const pane = await $.ui.mount({ ...PANE, requestId: 'delamain-center', props: { ...PANE.props, placement: 'full', bodyColumns: 160, scroll: { offset: 0, bodyRows: 30 } }, surface: 'desktop' })
+  const picks = async () => (await pane.findAll({ type: 'Button' })).filter(b => (b.key ?? '').startsWith('pick:')).length
+  expect(await picks()).toBe(9) // (30 rows - 5) / 2.6
+  expect(await pane.find({ key: 'list:up' })).toBeUndefined()
+  expect((await pane.find({ key: 'list:down' }))?.text ?? JSON.stringify(await pane.find({ key: 'list:down' }))).toContain('21 more')
+  await pane.press({ key: 'list:down' })
+  expect(await pane.find({ key: 'pick:stage-a/a9' })).toBeDefined()
+  expect(await pane.find({ key: 'pick:stage-a/a0' })).toBeUndefined()
+  expect(await pane.find({ key: 'list:up' })).toBeDefined()
   await pane.unmount()
 })

@@ -40,7 +40,24 @@ export type Agent = {
   last_text: string
   unread: unknown[]
   result: { subtype: string; is_error: boolean; text: string } | null
+  /** When it started and when its log last moved (ISO); absent from an older CLI. The dashboard draws its timeline. */
+  started_at?: string
+  last_event_at?: string
 }
+
+/** One stage's dollars of `agent-top --json` `spend`: what its agents reported, and the hub's own when known. */
+export type StageSpend = { agents_usd: number | null; hub_usd: number | null }
+/** `limit_pace` per engine: used and expected percent of the window at this point of it, the CLI's verdict and line. */
+export type Pace = { level: string; used: number | null; expected: number | null; resets_at: number | null; eta: number | null; text: string }
+/** `agent-top --json --stats`: per-hour dollars of the last 24 h, the tools called most, resumes, each stage's plan. */
+export type Stats = {
+  hourly_cost: { hour: number; usd: number }[]
+  tools: { tool: string; count: number }[]
+  resumes: { runs: number; resumes: number; by_reason: Record<string, number>; agents: { stage: string; role: string; resumes: number }[] }
+  progress: Record<string, { source: string; counts: Record<string, number>; total: number; done: number }>
+}
+/** `desktop_idle`: the Claude Desktop sessions holding memory, the CLI's one-line summary. */
+export type DesktopIdle = { summary: string; holding_rss_kb: number | null; candidates: number }
 
 export type Counts = { live: number; done: number; error: number; dead: number; unknown?: number; stopped?: number }
 
@@ -97,6 +114,12 @@ export type Snapshot = {
   limits: { info: { unifiedWindows?: Record<string, { utilization?: number; resetsAt?: number }> }; seen_at: number } | null
   codex_limits: Record<string, { info: unknown; seen_at: number }>
   journal_tail: JournalLine[]
+  /** Dollars per stage, the limit pace per engine, idle Desktop sessions: the dashboard's; empty from an older CLI. */
+  spend?: Record<string, StageSpend>
+  pace?: Record<string, Pace>
+  desktop_idle?: DesktopIdle | null
+  /** Only from `--stats` (asked while the control center is open). */
+  stats?: Stats | null
   fetchedAt: number
 }
 
@@ -172,6 +195,35 @@ export function toAgent(raw: unknown): Agent | null {
     last_text: str(raw.last_text),
     unread: Array.isArray(raw.unread) ? raw.unread : [],
     result,
+    ...(typeof raw.started_at === 'string' ? { started_at: raw.started_at } : {}),
+    ...(typeof raw.last_event_at === 'string' ? { last_event_at: raw.last_event_at } : {}),
+  }
+}
+
+/** The `stats` block of `--stats`, each part checked; null when absent or not an object. */
+export function parseStats(raw: unknown): Stats | null {
+  if (!isObject(raw)) return null
+  const arr = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter(isObject) : [])
+  const res = isObject(raw.resumes) ? raw.resumes : {}
+  const progress: Stats['progress'] = {}
+  if (isObject(raw.progress)) {
+    for (const [k, v] of Object.entries(raw.progress)) {
+      if (!isObject(v)) continue
+      const counts: Record<string, number> = {}
+      if (isObject(v.counts)) for (const [s, n] of Object.entries(v.counts)) if (typeof n === 'number') counts[s] = n
+      progress[k] = { source: str(v.source), counts, total: numOr(v.total, 0), done: numOr(v.done, 0) }
+    }
+  }
+  return {
+    hourly_cost: arr(raw.hourly_cost).map(h => ({ hour: numOr(h.hour, 0), usd: numOr(h.usd, 0) })),
+    tools: arr(raw.tools).map(t => ({ tool: str(t.tool), count: numOr(t.count, 0) })),
+    resumes: {
+      runs: numOr(res.runs, 0),
+      resumes: numOr(res.resumes, 0),
+      by_reason: isObject(res.by_reason) ? Object.fromEntries(Object.entries(res.by_reason).filter(([, n]) => typeof n === 'number')) as Record<string, number> : {},
+      agents: arr(res.agents).map(a => ({ stage: str(a.stage), role: str(a.role), resumes: numOr(a.resumes, 0) })),
+    },
+    progress,
   }
 }
 
@@ -272,6 +324,23 @@ export function parseSnapshot(stdout: string, fetchedAt: number): Snapshot {
     limits,
     codex_limits: codex,
     journal_tail: journal,
+    spend: isObject(data.spend)
+      ? Object.fromEntries(Object.entries(data.spend).filter(([, v]) => isObject(v)).map(([k, v]) => {
+          const o = v as Record<string, unknown>
+          return [k, { agents_usd: numOrNull(o.agents_usd), hub_usd: numOrNull(o.hub_usd) }]
+        }))
+      : {},
+    pace: isObject(data.limit_pace)
+      ? Object.fromEntries(Object.entries(data.limit_pace).filter(([, v]) => isObject(v)).map(([k, v]) => {
+          const o = v as Record<string, unknown>
+          return [k, { level: str(o.level), used: numOrNull(o.used), expected: numOrNull(o.expected), resets_at: numOrNull(o.resets_at), eta: numOrNull(o.eta), text: str(o.text) }]
+        }))
+      : {},
+    desktop_idle: isObject(data.desktop_idle)
+      ? { summary: str(data.desktop_idle.summary), holding_rss_kb: numOrNull(data.desktop_idle.holding_rss_kb),
+          candidates: Array.isArray(data.desktop_idle.candidate_ids) ? data.desktop_idle.candidate_ids.length : 0 }
+      : null,
+    stats: parseStats(data.stats),
     fetchedAt,
   }
 }

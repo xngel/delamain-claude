@@ -13,6 +13,7 @@ import type { EngineInterface, Register, Timer } from 'claude-code'
 
 import type { Agent, Snapshot } from './agent-top-model'
 import { agentKey, badgeOf, clip, ctxPercent, fmtAge, fmtCost, levelColor, modelLabel, nowText, oneLine, taskText } from './agent-top-model'
+import { activitySvg, attention, barsSvg, contextRows, costHourSvg, donutSvg, failureCauses, limitEta, limitsSvg, modelsSvg, nowOf, progressSvg, resumeRows, spendRows, stageRows, tiles, timelineSvg, toolRows } from './agent-dashboard'
 
 type Api = EngineInterface
 type On = Parameters<Register>[0]
@@ -57,6 +58,8 @@ let nextId = 1
 let timer: Timer | null = null
 let centerOpen = false
 let centerPick: string | null = null
+let centerTab: 'dashboard' | 'chat' = 'dashboard' // what the control center's right side shows
+let listTop = 0 // the first agent the control center's list shows (it pages: a surface other than the terminal scrolls the whole tree)
 let bandHidden: string | null = null // the live set the person hid the band for
 let deps: ChatDeps | null = null
 
@@ -169,7 +172,10 @@ export async function openChat($: Api, a: Agent): Promise<string> {
 export const isCenterOpen = (): boolean => centerOpen
 
 export async function openCenter($: Api, pick: Agent | null): Promise<string> {
-  if (pick) centerPick = agentKey(pick)
+  if (pick) {
+    centerPick = agentKey(pick)
+    centerTab = 'chat'
+  }
   const opened = await $.ui.open({ id: CENTER, title: 'Delamain', placement: 'full', focus: true, closeOnEscape: true })
   if (!opened.isPlaced) return 'no surface placed the control center'
   centerOpen = true
@@ -345,51 +351,160 @@ export function chatBody($: Api, els: Els, c: Chat, isRich: boolean): unknown[] 
 }
 
 /**
- * A level as a coloured Box of whole-percent width inside a track (a Button holds no Progress, and the cards are
- * Buttons): on the desktop a thin bar, on the terminal one row; its label beside it.
+ * The control center's agent list: a narrow column as tall as the window, two lines an agent (its state, role and
+ * age; what it does now or said last), paged with `↑` / `↓` (only the terminal scrolls a Box inside the tree, so the
+ * list shows what fits and keeps the picked agent in view).
  */
-function levelBar(els: Els, key: string, label: string, percent: number, isDesktop: boolean): unknown {
-  const p = Math.min(100, Math.max(0, Math.round(percent)))
-  const h = isDesktop ? 0.3 : 1
-  return el(els, 'Box', { key, flexDirection: 'row', gap: 'sm', alignItems: 'center' },
-    el(els, 'Box', { key: `${key}:track`, width: '60%', height: h, backgroundColor: isDesktop ? 'promptBorder' : 'userMessageBackground' },
-      p > 0 ? el(els, 'Box', { key: `${key}:fill`, width: `${p}%`, height: h, backgroundColor: levelColor(p) }) : null),
-    T(els, label, { key: `${key}:label`, dimColor: true }))
-}
-
-function centerList($: Api, els: Els, s: Snapshot | null, isDesktop: boolean): unknown {
+function centerList($: Api, els: Els, s: Snapshot | null, rows: number): unknown {
   const agents = s?.agents ?? []
-  const cards = agents.map(a => {
+  const size = Math.max(4, Math.floor((rows - 5) / 2.6))
+  listTop = Math.min(Math.max(0, listTop), Math.max(0, agents.length - size))
+  const shown = agents.slice(listTop, listTop + size)
+  const rest = agents.length - listTop - shown.length
+  const cards = shown.map(a => {
     const key = agentKey(a)
     const b = badgeOf(a)
-    const pct = ctxPercent(a)
     const picked = key === centerPick
     return el(els, 'Button', { key: `pick:${key}`, label: `${a.role} ${b.label}`, plain: true, onPress: () => pick($, a) },
-      el(els, 'Box', { key: `${key}:c`, flexDirection: 'column', borderStyle: 'round', borderColor: picked ? 'cyan' : b.bg, paddingX: 1 },
-        el(els, 'Box', { key: `${key}:l1`, gap: 'sm' }, T(els, ` ${b.label} `, { backgroundColor: b.bg, color: b.fg, bold: true }), T(els, a.role, { bold: true }), T(els, a.stage_name ?? a.stage, { dimColor: true })),
-        T(els, taskText(a), { key: `${key}:task`, wrap: 'truncate-end' }),
-        T(els, nowText(a), { key: `${key}:now`, dimColor: !a.alive, color: a.alive ? 'green' : undefined, wrap: 'truncate-end' }),
-        pct !== null ? levelBar(els, `${key}:ctx`, `context ${pct}%`, pct, isDesktop) : null,
-        T(els, `${modelLabel(a)} · ${fmtAge(a.age_s)} · ${fmtCost(a.cost_usd)}`, { key: `${key}:meta`, dimColor: true })))
+      el(els, 'Box', { key: `${key}:c`, flexDirection: 'column', paddingX: 1, ...(picked ? { backgroundColor: 'userMessageBackground', borderStyle: 'round', borderColor: 'cyan' } : {}) },
+        el(els, 'Box', { key: `${key}:l1`, gap: 'xs' },
+          T(els, b.glyph, { color: b.bg === 'gray' ? undefined : b.bg, dimColor: b.bg === 'gray' }),
+          T(els, a.role, { bold: true, wrap: 'truncate-end' }),
+          T(els, `${a.stage_name ?? a.stage} · ${fmtAge(a.age_s)}`, { dimColor: true, size: 'caption', wrap: 'truncate-end' })),
+        T(els, nowText(a), { key: `${key}:now`, dimColor: !a.alive, color: a.alive ? 'green' : undefined, size: 'caption', wrap: 'truncate-end' })))
   })
-  return el(els, 'Box', { key: 'list', flexDirection: 'column', width: '34%', gap: 'sm', overflowY: 'scroll' },
-    T(els, s ? `${s.counts.live} working · ${s.counts.done} done · ${s.counts.error + s.counts.dead} failed` : 'loading…', { key: 'sum', bold: true }),
-    ...(cards.length ? cards : [T(els, 'no agents in these stages', { key: 'none', dimColor: true })]))
+  return el(els, 'Box', { key: 'list', flexDirection: 'column', width: '17%', minWidth: 24, gap: 'xs', flexShrink: 0 },
+    T(els, s ? `● ${s.counts.live} ✓ ${s.counts.done} ✗ ${s.counts.error + s.counts.dead} · ${agents.length} agents` : 'loading…', { key: 'sum', bold: true, wrap: 'truncate-end' }),
+    listTop > 0 ? el(els, 'Button', { key: 'list:up', label: `↑ ${listTop} more`, plain: true, dimColor: true, onPress: () => { listTop = Math.max(0, listTop - size); $.ui.invalidate('ui.render') } }) : null,
+    ...(cards.length ? cards : [T(els, 'no agents in these stages', { key: 'none', dimColor: true })]),
+    rest > 0 ? el(els, 'Button', { key: 'list:down', label: `↓ ${rest} more`, plain: true, dimColor: true, onPress: () => { listTop += size; $.ui.invalidate('ui.render') } }) : null)
 }
 
 function pick($: Api, a: Agent): void {
   centerPick = agentKey(a)
+  centerTab = 'chat'
   const c = chatOf(a)
   $.ui.invalidate('ui.render')
   void fetchChat($, c)
 }
 
-function drawCenter($: Api, els: Els, s: Snapshot | null, isRich: boolean, isDesktop: boolean): unknown {
+/** A titled card of the dashboard: a chart (Svg on the desktop) or rows. */
+function panel(els: Els, key: string, title: string, sub: string, ...body: unknown[]): unknown {
+  return el(els, 'Box', { key, flexDirection: 'column', borderStyle: 'round', borderColor: 'promptBorder', paddingX: 1, paddingY: 0, gap: 'xs', flexGrow: 1 },
+    el(els, 'Box', { key: `${key}:h`, gap: 'sm' }, T(els, title, { weight: 'semibold', bold: true }), sub ? T(els, sub, { dimColor: true, size: 'caption' }) : null),
+    ...body)
+}
+
+function chart(els: Els, key: string, source: string, alt: string): unknown {
+  return el(els, 'Svg', { key, source, alt })
+}
+
+/**
+ * The dashboard on top of the control center: tiles of the key figures, what wants the owner, the charts (the
+ * agents' timeline, their states, the last 24 h, the plan windows, spend, outcomes per model, context in use), the
+ * stages, owner questions, locks, the journal and the idle Desktop sessions. Charts are SVG: on a surface without
+ * Svg (the terminal) the tiles, attention and the tables stand alone.
+ */
+function drawDashboard($: Api, els: Els, s: Snapshot, isDesktop: boolean): unknown {
+  const hasSvg = isDesktop && Boolean(els.Svg)
+  const gen = new Date(nowOf(s))
+  const at = `${String(gen.getHours()).padStart(2, '0')}:${String(gen.getMinutes()).padStart(2, '0')}:${String(gen.getSeconds()).padStart(2, '0')}`
+  const head = el(els, 'Box', { key: 'dash:head', gap: 'sm', alignItems: 'center' },
+    T(els, 'Dashboard', { size: 'heading', weight: 'semibold', bold: true }),
+    T(els, `${s.agents.length} agents · ${s.stages.length} stages · data of ${at}`, { dimColor: true }))
+
+  const tileRow = el(els, 'Box', { key: 'dash:tiles', flexDirection: 'row', flexWrap: 'wrap', gap: 'sm' },
+    ...tiles(s).map(t => el(els, 'Box', { key: `tile:${t.key}`, flexDirection: 'column', borderStyle: 'round', borderColor: t.color ?? 'promptBorder', paddingX: 1, minWidth: 16 },
+      T(els, t.label, { dimColor: true, size: 'caption' }),
+      T(els, t.value, { size: 'title', weight: 'semibold', bold: true, ...(t.color ? { color: t.color } : {}) }),
+      T(els, t.sub, { dimColor: true, size: 'caption', wrap: 'truncate-end' }))))
+
+  const att = attention(s)
+  const attBox = att.length
+    ? panel(els, 'dash:att', 'Needs attention', `${att.length}`, ...att.map(x => T(els, `● ${x.text}`, { key: `att:${x.key}`, color: x.color, wrap: 'wrap' })))
+    : panel(els, 'dash:att', 'Needs attention', '', T(els, 'nothing: no failure, quiet agent, overdue question or limit off pace', { key: 'att:none', dimColor: true }))
+
+  const charts: unknown[] = []
+  if (hasSvg) {
+    charts.push(panel(els, 'dash:plan', 'Plan progress', 'per stage: its plan items by status', chart(els, 'svg:plan', progressSvg(s, 1100), 'plan progress per stage')))
+    charts.push(panel(els, 'dash:timeline', 'Agents over time', 'each lane one agent, from its start to its last event; live ones run to now', chart(els, 'svg:timeline', timelineSvg(s, 1100), 'timeline of the agents\' runs')))
+    charts.push(el(els, 'Box', { key: 'dash:row1', flexDirection: 'row', flexWrap: 'wrap', gap: 'sm' },
+      panel(els, 'dash:states', 'States', '', chart(els, 'svg:states', donutSvg(s), 'agents by state')),
+      panel(els, 'dash:activity', 'Last 24 hours', 'per hour', chart(els, 'svg:activity', activitySvg(s), 'agents started and finished per hour')),
+      panel(els, 'dash:limits', 'Plan limits', 'mark: where the pace expects you', chart(els, 'svg:limits', limitsSvg(s), 'plan window use'))))
+    const ctx = contextRows(s)
+    charts.push(el(els, 'Box', { key: 'dash:row2', flexDirection: 'row', flexWrap: 'wrap', gap: 'sm' },
+      panel(els, 'dash:spend', 'Spend', 'stages (blue) and the costliest agents', chart(els, 'svg:spend', barsSvg(spendRows(s), 470, undefined, 'no agent reported a cost'), 'spend per stage and agent')),
+      panel(els, 'dash:models', 'Models', 'working · done · failed', chart(els, 'svg:models', modelsSvg(s), 'outcomes per model')),
+      panel(els, 'dash:ctx', 'Context in use', 'working agents against their window', chart(els, 'svg:ctx', barsSvg(ctx, 470, 100, 'no agent is working now'), 'context fill of the working agents'))))
+    const res = s.stats?.resumes
+    charts.push(el(els, 'Box', { key: 'dash:row4', flexDirection: 'row', flexWrap: 'wrap', gap: 'sm' },
+      panel(els, 'dash:costh', 'Spend per hour', 'last 24 h', chart(els, 'svg:costh', costHourSvg(s), 'dollars per hour')),
+      panel(els, 'dash:causes', 'Why agents failed', 'by the cause their last line names', chart(els, 'svg:causes', barsSvg(failureCauses(s), 470, undefined, 'no failure'), 'failure causes')),
+      panel(els, 'dash:tools', 'Tools used most', 'the agents\' own calls', chart(els, 'svg:tools', barsSvg(toolRows(s), 470, undefined, s.stats ? 'no tool call in the logs' : 'loading…'), 'tools called most')),
+      panel(els, 'dash:resumes', 'Resumes', res ? `${res.resumes} of ${res.runs} runs${Object.keys(res.by_reason).length ? ` · ${Object.entries(res.by_reason).map(([r, n]) => `${r} ${n}`).join(', ')}` : ''}` : '', chart(els, 'svg:resumes', barsSvg(resumeRows(s), 470, undefined, s.stats ? 'no agent was resumed' : 'loading…'), 'agents resumed most'))))
+  }
+  for (const e of limitEta(s)) charts.push(T(els, `${e.label} at the current pace: ${e.text}`, { key: `eta:${e.key}`, color: e.isBefore ? 'red' : 'green', wrap: 'wrap' }))
+  for (const [engine, p] of Object.entries(s.pace ?? {})) {
+    if (p.text) charts.push(T(els, `${engine === 'claude' ? 'Claude' : engine === 'codex' ? 'Codex' : engine} pace: ${p.text}`, { key: `pace:${engine}`, dimColor: p.level === 'ok' || p.level === 'stale', color: p.level === 'ok' || p.level === 'stale' ? undefined : 'yellow', wrap: 'wrap' }))
+  }
+
+  const stages = stageRows(s)
+  const stageBox = panel(els, 'dash:stages', 'Stages', `${stages.length}`,
+    ...stages.slice(0, 12).map(r => el(els, 'Box', { key: `st:${r.key}`, gap: 'sm' },
+      T(els, r.name, { bold: true }),
+      T(els, `● ${r.live}`, { color: r.live ? 'green' : undefined, dimColor: !r.live }),
+      T(els, `✓ ${r.done}`, { dimColor: true }),
+      T(els, `✗ ${r.failed}`, { color: r.failed ? 'red' : undefined, dimColor: !r.failed }),
+      T(els, `${r.spend} · ${r.activity}${r.idle ? ' · idle' : ''}`, { dimColor: true }),
+      r.goal ? T(els, r.goal, { dimColor: true, wrap: 'truncate-end' }) : null)),
+    ...(stages.length > 12 ? [T(els, `+${stages.length - 12} more`, { key: 'st:more', dimColor: true })] : []))
+
+  const qs = Object.entries(s.questions).filter(([, q]) => q.open > 0)
+  const qBox = panel(els, 'dash:questions', 'Owner questions', qs.length ? `${qs.reduce((t, [, q]) => t + q.open, 0)} open` : '',
+    ...(qs.length
+      ? qs.flatMap(([stage, q]) => [T(els, q.line, { key: `q:${stage}`, bold: true, color: q.overdue ? 'red' : undefined, wrap: 'wrap' }),
+          ...q.items.filter(i => !i.startsWith(' ')).slice(0, 4).map((i, n) => T(els, i, { key: `q:${stage}:${n}`, dimColor: true, wrap: 'wrap' }))])
+      : [T(els, s.questionsOk ? 'none open' : 'unknown: the ask register did not answer', { key: 'q:none', dimColor: true })]),
+    T(els, 'Locks', { key: 'locks:h', weight: 'semibold', bold: true }),
+    ...(s.locks.length
+      ? s.locks.slice(0, 6).map((l, i) => T(els, `${l.active ? '🔒' : '○'} ${l.kind} ${l.repo} · ${l.owner_name} until ${l.until}${l.why ? ` — ${l.why}` : ''}`, { key: `lock:${i}`, dimColor: !l.active, wrap: 'wrap' }))
+      : [T(els, 'no locks', { key: 'locks:none', dimColor: true })]),
+    ...(s.desktop_idle?.summary ? [T(els, 'Claude Desktop sessions', { key: 'dt:h', weight: 'semibold', bold: true }), T(els, s.desktop_idle.summary, { key: 'dt:s', dimColor: true, wrap: 'wrap' })] : []))
+
+  const jBox = panel(els, 'dash:journal', 'Journal', 'latest lines',
+    ...(s.journal_tail.length
+      ? s.journal_tail.slice(-10).map((j, i) => el(els, 'Box', { key: `j:${i}`, gap: 'sm' },
+          T(els, j.time, { dimColor: true, mono: true }),
+          T(els, `[${j.tag}]`, { color: 'cyan' }),
+          T(els, j.text, { wrap: 'truncate-end' })))
+      : [T(els, 'no journal lines today', { key: 'j:none', dimColor: true })]))
+
+  return el(els, 'Box', { key: 'dash', flexDirection: 'column', gap: 'sm' },
+    head, tileRow, attBox, ...charts,
+    el(els, 'Box', { key: 'dash:row3', flexDirection: 'row', flexWrap: 'wrap', gap: 'sm' }, stageBox, qBox, jBox))
+}
+
+/**
+ * The control center: the agent list on the left, as tall as the window; on the right a tab row, then the dashboard
+ * or the chat of the agent picked (a pick opens its chat). Nothing needs scrolling up to reach the chat.
+ */
+function drawCenter($: Api, els: Els, s: Snapshot | null, isRich: boolean, isDesktop: boolean, rows: number): unknown {
   const a = centerPick ? s?.agents.find(x => agentKey(x) === centerPick) ?? null : null
-  const right = a ? chatBody($, els, chatOf(a), isRich) : [T(els, s ? 'pick an agent on the left' : 'loading the agents…', { key: 'hint', dimColor: true })]
+  const tab = centerTab === 'chat' && a ? 'chat' : 'dashboard'
+  const setTab = (t: 'dashboard' | 'chat'): void => {
+    centerTab = t
+    $.ui.invalidate('ui.render')
+  }
+  const tabs = el(els, 'Box', { key: 'tabs', gap: 'sm', alignItems: 'center' },
+    el(els, 'Button', { key: 'tab:dashboard', label: 'Dashboard', variant: tab === 'dashboard' ? 'primary' : 'secondary', onPress: () => setTab('dashboard') }),
+    a ? el(els, 'Button', { key: 'tab:chat', label: `Chat · ${a.role}`, variant: tab === 'chat' ? 'primary' : 'secondary', onPress: () => setTab('chat') }) : T(els, 'pick an agent on the left for its chat', { key: 'tab:hint', dimColor: true }))
+  const body = tab === 'chat' && a
+    ? chatBody($, els, chatOf(a), isRich)
+    : [s ? drawDashboard($, els, s, isDesktop) : T(els, 'loading the agents…', { key: 'hint', dimColor: true })]
   return el(els, 'Box', { key: 'center', flexDirection: 'row', gap: 'md' },
-    centerList($, els, s, isDesktop),
-    el(els, 'Box', { key: 'chat', flexDirection: 'column', flexGrow: 1, gap: 'sm' }, ...right))
+    centerList($, els, s, rows),
+    el(els, 'Box', { key: 'right', flexDirection: 'column', flexGrow: 1, flexShrink: 1, gap: 'sm' }, tabs, ...body))
 }
 
 /** agent-top's `ui.close` hook passes each closed pane id here (one hook per event: the engine takes one unmatched). */
@@ -406,7 +521,7 @@ export function registerChat(on: On, d: ChatDeps): void {
     const els = $.ui.resolve(e) as unknown as Els
     if (e.requestId === CENTER) {
       try {
-        return drawCenter($, els, d.snapshot(), isRich, e.surface === 'desktop') as never
+        return drawCenter($, els, d.snapshot(), isRich, e.surface === 'desktop', Math.max(12, e.props.scroll?.bodyRows ?? e.viewport?.rows ?? 40)) as never
       } catch (err) {
         return T(els, `control center: ${err instanceof Error ? err.message : String(err)}`, { color: 'red', wrap: 'wrap' }) as never
       }

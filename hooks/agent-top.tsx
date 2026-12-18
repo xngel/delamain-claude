@@ -310,7 +310,7 @@ async function runOnce($: Api, isForce: boolean): Promise<void> {
     }
     $.ui.invalidate('ui.render')
   } else if (plan.extra === 'all' && !isGone) {
-    const c = await callCli($, ['--json', ...(isAll ? ['--all'] : []), ...stages.flatMap(s => ['--stage', s])])
+    const c = await callCli($, ['--json', ...(isAll ? ['--all'] : []), ...stages.flatMap(s => ['--stage', s]), ...(isCenterOpen() ? ['--stats'] : [])])
     if (c.ok) {
       try {
         allSnap = parseSnapshot(c.stdout, now)
@@ -321,7 +321,7 @@ async function runOnce($: Api, isForce: boolean): Promise<void> {
     $.ui.invalidate('ui.render')
   }
   if (plan.watch && !isGone) {
-    const c = await callCli($, ['--json'])
+    const c = await callCli($, ['--json', ...(isCenterOpen() ? ['--stats'] : [])])
     if (c.ok) {
       try {
         applyWatch($, parseSnapshot(c.stdout, now))
@@ -637,6 +637,9 @@ export const register: Register = on => {
     return (
       <Box key="agent-top-footer" flexDirection="row">
         {modes.length > 0 ? <Text dimColor>{`${modes.join(' & ')} · `}</Text> : []}
+        {/* the control center over the whole window; ui.open is called before openCenter's first await, so the press is seen behind it */}
+        <Button key="agent-top-full" label="full" dimColor onPress={() => openCenter($, null)} />
+        <Text dimColor>{' '}</Text>
         <Button key="agent-top-toggle" label={label} dimColor onPress={() => toggle($)} />
       </Box>
     )

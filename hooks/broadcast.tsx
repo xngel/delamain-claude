@@ -22,7 +22,7 @@ export function parseBroadcastArgs(raw: string): BroadcastArgs {
   for (;;) {
     const m = /^(\S+)(?:\s+|$)/.exec(rest)
     if (!m) break
-    const word = m[1]
+    const word = m[1] ?? ''
     if (word === '--') {
       rest = rest.slice(m[0].length)
       break
@@ -34,7 +34,7 @@ export function parseBroadcastArgs(raw: string): BroadcastArgs {
     } else if (word === '--exclude') {
       const n = /^--exclude\s+(?:"([^"]+)"|'([^']+)'|(\S+))(?:\s+|$)/.exec(rest)
       if (!n) break
-      flags.push('--exclude', n[1] ?? n[2] ?? n[3])
+      flags.push('--exclude', n[1] ?? n[2] ?? n[3] ?? '')
       rest = rest.slice(n[0].length)
       continue
     } else {

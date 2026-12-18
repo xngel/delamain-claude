@@ -43,8 +43,8 @@ test('/broadcast text runs bin/broadcast with the flags and the text, and answer
   on('process.run', ($, e) => (calls.push([...e.argv]), ran('ok   core-c\nbroadcast as [owner] to @hub: sent 1, failed 0, skipped 0\n')))
   const answer = await run($, '--urgent release 1.0.20 is out')
   expect(calls.length).toBe(1)
-  expect(calls[0][0]).toMatch(/\/bin\/broadcast$/)
-  expect(calls[0].slice(1)).toEqual(['--urgent', '--', 'release 1.0.20 is out'])
+  expect(calls[0]?.[0]).toMatch(/\/bin\/broadcast$/)
+  expect(calls[0]?.slice(1)).toEqual(['--urgent', '--', 'release 1.0.20 is out'])
   expect(answer.text).toContain('sent 1, failed 0')
 })
 
@@ -53,7 +53,7 @@ test('bare /broadcast lists the recipients with --dry-run and sends nothing', as
   on('command.register', REGISTERED)
   on('process.run', ($, e) => (calls.push([...e.argv]), ran('plan core-c\nbroadcast as [owner] to @hub: would send 1, failed 0, skipped 0\n')))
   const answer = await run($, '')
-  expect(calls[0].slice(1)).toEqual(['--dry-run'])
+  expect(calls[0]?.slice(1)).toEqual(['--dry-run'])
   expect(answer.text).toContain('would send 1')
 })
 

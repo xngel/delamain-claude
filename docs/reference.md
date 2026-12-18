@@ -580,6 +580,10 @@ require an unambiguous namespace; equal numbers in different repositories remain
 - **Give every brief a turn limit and a stop condition**, and cut day-long work into pieces: a fresh agent for each, with
   a short report or handoff file between them. The turn limit is a line in the brief; Delamain does not enforce it.
 - **`agent cost [--stage S]`** lists the dollars each agent of a stage reported and their total.
+- **`agent-top --json --stats`** adds `stats`: dollars per hour of the last 24 h (each Claude run's share of its
+  session's cumulative cost, in the hour it started), the tools called most, runs and resumes with their reasons and
+  the agents resumed most, and each stage's plan progress (the latest `coordinator/progress-<date>.json`, else the task
+  ledger). The Desktop control center's dashboard draws it.
 - **`agent chat ROLE [--stage S] [--json] [--limit N] [--text-cap C]`** prints an agent's conversation run by run: the
   brief or message that started each run, its text, its tool calls with input and output, permission refusals and each
   run's end. It only reads. `--json` is what the Desktop chat pane draws (the newest `--limit` items, 300 by default).

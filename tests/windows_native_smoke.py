@@ -171,6 +171,15 @@ def main() -> int:
           and sum(i["kind"] == "end" for i in items) == len(prompts),
           "agent chat --json: brief, the resume message, the runs' ends")
 
+    # 7c. the dashboard's figures: 24 hours of spend, the resumes of step 2, the stage's task ledger
+    r = run("agent-top", "--json", "--stats", "--stage", "stage-a", env=env, timeout=60)
+    try:
+        st = json.loads(r.stdout)["stats"]
+    except (ValueError, KeyError):
+        st = {}
+    check(r.returncode == 0 and len(st.get("hourly_cost", [])) == 24 and st.get("resumes", {}).get("resumes", 0) >= 1
+          and isinstance(st.get("progress"), dict), "agent-top --json --stats: spend per hour, resumes, plan progress")
+
     # 8. hooks on the PowerShell tool and Windows paths (the hook processes, fed as Claude Code feeds them)
     def hook(name, tool, tool_input, cwd=str(work)):
         event = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input, "cwd": cwd,

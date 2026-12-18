@@ -75,9 +75,23 @@ Desktop Code tab:
   stay open side by side. Codex agents show their prompts and ends only.
 - **A band above the prompt** while agents work: one chip per live agent (up to four) with what it is doing now; a press
   opens its chat, `⤢` opens the control center, `hide` hides the band until the set of working agents changes.
-- **`/agent-top --full` opens the control center** over the whole window (the Code tab's expanded view; the terminal's
-  full seat). On the left, every agent as a card: badge, task, what it does now, a context bar, model, age and cost. On
-  the right, the chat of the agent picked there, with its controls. `--stage S` and a role work as for the pane.
+- **`/agent-top --full`, or the `full` button left of the `agents` counts in the prompt footer, opens the control center** over the whole window (the Code tab's expanded view; the terminal's
+  full seat). On the left, a narrow list of every agent, as tall as the window (two lines each: state, role, age; what
+  it does now), paged with `↑` / `↓`; on the right, two tabs. **Dashboard**: tiles (working and quiet, done with the success rate, failed,
+  spend, turns, context in use, owner questions, locks, stages and idle ones, the median run, whether the plan window
+  lasts to its reset at the current pace, resumes, the last 24 h of spend, the Claude 5 h window);
+  **Needs attention** (overdue questions, a plan window ahead of its pace, quiet agents, the latest failures with their
+  last line); charts (the agents over time, a lane per agent from its start to its last event; states; the last 24 h
+  per hour: started, done, failed; the plan windows with the pace's expected mark; spend per stage and the costliest
+  agents; outcomes per model; context of the working agents; spend per hour; why agents failed, grouped by the cause
+  their last line names; the tools called most; the agents resumed most; each stage's **plan progress** — the items of
+  the hub's latest progress report, `<stage>/coordinator/progress-<date>.json` (skill `progress-report`), by status,
+  else its tasks in the outcome ledger, closed against open); when each plan window runs out at the current pace;
+  the pace lines; and the stages, owner questions, locks,
+  idle Desktop sessions and the latest journal lines. Charts are SVG, so the terminal shows the tiles and tables only.
+  While the center is open the mod asks `agent-top --json --stats`, which adds these figures; it reads the agents' logs
+  once and keeps what each gave in `<state dir>/agent-top/stats.json`, so an unchanged log is not read again.
+  **Chat**: the chat of the agent picked in the list, with its controls; a pick opens it. `--stage S` and a role work as for the pane.
 - **What it writes.** The pane runs `bin/agent-top --json` and `bin/agent chat --json` and draws the result. It writes
   only through the controls above (`agent send`, `agent stop`) and the Summary's `close` (`bin/hub close` for the
   stage's own name). Each runs in the agent's or the stage's own home, as `AGENT_HUB_HOME`; on Windows through `python`.
