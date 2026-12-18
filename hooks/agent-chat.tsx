@@ -61,6 +61,17 @@ let timer: Timer | null = null
 let centerOpen = false
 let centerPick: string | null = null
 let centerTab: 'dashboard' | 'chat' = 'dashboard' // what the control center's right side shows
+// The control center scrolls in two columns of its own: the pane's window never moves (a surface other than the
+// terminal scrolls a pane's tree only as a whole, and measures charts short), the wheel moves the column under the
+// pointer, and each column draws its content from that row, clipped to the pane.
+let listOff = 0 // rows the agent list is scrolled down
+let rightOff = 0 // rows the dashboard or chat is scrolled down
+let listMax = 0 // the furthest each can go, from the last drawing's estimate of its height
+let rightMax = 0
+let centerCols = 160 // the pane's width in cells and rows, as last drawn
+let centerRows = 40
+const ROW_PX = 16 // a row on the desktop, in CSS pixels, on the short side: a chart's estimate errs long
+const COL_PX = 8
 let listLimit = LIST_CHUNK // how many agents the center's list draws; scrolling to the end adds the next chunk
 let bandHidden: string | null = null // the live set the person hid the band for
 let deps: ChatDeps | null = null
@@ -241,6 +252,93 @@ function el(els: Els, name: string, props: Record<string, unknown>, ...children:
 
 const T = (els: Els, text: string, props: Record<string, unknown> = {}): unknown => el(els, 'Text', props, text)
 
+type Node = { type?: unknown; props?: Record<string, unknown>; children?: unknown }
+const SPACE: Record<string, number> = { none: 0, xs: 0.5, sm: 1, md: 1, lg: 2, xl: 3 }
+const space = (v: unknown): number => (typeof v === 'number' ? v : typeof v === 'string' ? SPACE[v] ?? 1 : 0)
+function kidsOf(n: Node): unknown[] {
+  const c = n.props?.children ?? n.children
+  return Array.isArray(c) ? c.flat(4) : c === undefined || c === null ? [] : [c]
+}
+const textOf = (n: unknown): string =>
+  typeof n === 'string' || typeof n === 'number' ? String(n) : n && typeof n === 'object' ? kidsOf(n as Node).map(textOf).join('') : ''
+
+/** Columns a drawn element takes, roughly: what packs the children of a wrapping row. */
+export function colsOf(n: unknown, cols: number): number {
+  if (typeof n === 'string') return Math.min(cols, n.length)
+  if (!n || typeof n !== 'object') return 0
+  const x = n as Node
+  const p = x.props ?? {}
+  if (typeof p.width === 'number') return Math.min(cols, p.width)
+  if (typeof p.width === 'string' && p.width.endsWith('%')) return Math.round((cols * Number(p.width.slice(0, -1))) / 100)
+  if (x.type === 'Svg') {
+    const w = /<svg[^>]*\bwidth="(\d+)/.exec(String(p.source ?? ''))
+    return Math.min(cols, w ? Math.ceil(Number(w[1]) / COL_PX) : cols)
+  }
+  if (x.type === 'Text') return Math.min(cols, textOf(x).length + 1)
+  if (x.type === 'Button') return Math.min(cols, String(p.label ?? '').length + 4)
+  const kids = kidsOf(x).map(k => colsOf(k, cols))
+  const pad = (p.borderStyle ? 2 : 0) + 2 * space(p.paddingX ?? p.padding)
+  return Math.min(cols, pad + (p.flexDirection === 'column' ? Math.max(0, ...kids) : kids.reduce((t, k) => t + k + 1, 0)))
+}
+
+/**
+ * Rows a drawn element takes in `cols` cells, as the column's scroll limit: long rather than short, so its end can
+ * be reached (overshoot shows a little blank under it).
+ */
+export function rowsOf(n: unknown, cols: number): number {
+  if (typeof n === 'string') return n.split('\n').reduce((t, l) => t + Math.max(1, Math.ceil(l.length / Math.max(8, cols))), 0)
+  if (Array.isArray(n)) return n.reduce((t: number, k) => t + rowsOf(k, cols), 0)
+  if (!n || typeof n !== 'object') return 0
+  const x = n as Node
+  const p = x.props ?? {}
+  const big = p.size === 'title' || p.size === 'heading' ? 1.6 : 1
+  switch (x.type) {
+    case 'Text':
+      return p.wrap === 'truncate-end' || p.wrap === 'truncate' ? big : big * rowsOf(textOf(x), cols)
+    case 'Markdown':
+      return rowsOf(String(p.text ?? ''), cols) + 1
+    case 'Code':
+      return rowsOf(String(p.text ?? p.code ?? ''), cols) + 2
+    case 'Svg': {
+      const h = typeof p.height === 'number' ? p.height : Number(/<svg[^>]*\bheight="(\d+)/.exec(String(p.source ?? ''))?.[1] ?? 200)
+      return Math.ceil(h / ROW_PX)
+    }
+    case 'Input':
+    case 'Select':
+      return 2
+    case 'Button': {
+      const kids = kidsOf(x)
+      return kids.length ? rowsOf(kids, cols) : 2
+    }
+  }
+  const pad = (p.borderStyle ? 2 : 0) + 2 * space(p.paddingY ?? p.padding)
+  const inner = Math.max(8, cols - (p.borderStyle ? 2 : 0) - 2 * space(p.paddingX ?? p.padding))
+  const kids = kidsOf(x).filter(k => k !== null && k !== undefined && k !== false)
+  if (!kids.length) return pad + (typeof p.height === 'number' ? p.height : 0)
+  const gap = space(p.rowGap ?? p.gap)
+  if (p.flexDirection === 'column') return pad + kids.reduce((t: number, k) => t + rowsOf(k, inner), 0) + gap * (kids.length - 1)
+  // a row: one line of its children, or as many as they wrap to
+  if (p.flexWrap !== 'wrap') {
+    const each = Math.max(8, Math.floor(inner / kids.length))
+    return pad + Math.max(...kids.map(k => rowsOf(k, Math.min(inner, Math.max(each, colsOf(k, inner))))))
+  }
+  let total = 0
+  let line = 0
+  let used = 0
+  for (const k of kids) {
+    const w = Math.max(8, colsOf(k, inner))
+    const h = rowsOf(k, Math.min(inner, w))
+    if (used && used + w > inner) {
+      total += line + gap
+      line = 0
+      used = 0
+    }
+    line = Math.max(line, h)
+    used += w + 1
+  }
+  return pad + total + line
+}
+
 function md(els: Els, key: string, text: string, isRich: boolean): unknown {
   return isRich && els.Markdown ? el(els, 'Markdown', { key, text }) : T(els, text, { key, wrap: 'wrap' })
 }
@@ -356,7 +454,7 @@ export function chatBody($: Api, els: Els, c: Chat, isRich: boolean): unknown[] 
  * The control center's agent list: a narrow column, two lines an agent (its state, role and age; what it does now or
  * said last). It draws the first LIST_CHUNK agents; the window reaching the page's end adds the next chunk.
  */
-function centerList($: Api, els: Els, s: Snapshot | null): unknown {
+function centerList($: Api, els: Els, s: Snapshot | null): unknown[] {
   const agents = s?.agents ?? []
   const shown = agents.slice(0, listLimit)
   const rest = agents.length - shown.length
@@ -372,18 +470,18 @@ function centerList($: Api, els: Els, s: Snapshot | null): unknown {
           T(els, `${a.stage_name ?? a.stage} · ${fmtAge(a.age_s)}`, { dimColor: true, size: 'caption', wrap: 'truncate-end' })),
         T(els, nowText(a), { key: `${key}:now`, dimColor: !a.alive, color: a.alive ? 'green' : undefined, size: 'caption', wrap: 'truncate-end' })))
   })
-  return el(els, 'Box', { key: 'list', flexDirection: 'column', width: '17%', minWidth: LIST_MIN_COLS, gap: 'xs', flexShrink: 0 },
-    T(els, s ? `● ${s.counts.live} ✓ ${s.counts.done} ✗ ${s.counts.error + s.counts.dead} · ${agents.length} agents` : 'loading…', { key: 'sum', bold: true, wrap: 'truncate-end' }),
-    ...(cards.length ? cards : [T(els, 'no agents in these stages', { key: 'none', dimColor: true })]),
-    rest > 0 ? T(els, `${shown.length} of ${agents.length} · scroll down for the next ${Math.min(LIST_CHUNK, rest)}`, { key: 'list:more', dimColor: true, size: 'caption' }) : null)
+  return [
+    ...(cards.length ? cards : [T(els, s ? 'no agents in these stages' : 'loading…', { key: 'none', dimColor: true })]),
+    rest > 0 ? T(els, `${shown.length} of ${agents.length} · scroll down for the next ${Math.min(LIST_CHUNK, rest)}`, { key: 'list:more', dimColor: true, size: 'caption' }) : null,
+  ]
 }
 
 function pick($: Api, a: Agent): void {
   centerPick = agentKey(a)
   centerTab = 'chat'
   const c = chatOf(a)
+  rightOff = Number.MAX_SAFE_INTEGER // the chat opens at its latest lines (the drawing clamps it)
   $.ui.invalidate('ui.render')
-  void $.ui.scroll({ in: CENTER, to: 'start' }).catch(() => undefined) // the chat opens at the top: bring it in view
   void fetchChat($, c)
 }
 
@@ -491,22 +589,76 @@ function drawDashboard($: Api, els: Els, s: Snapshot, isDesktop: boolean): unkno
  * The control center: the agent list on the left, as tall as the window; on the right a tab row, then the dashboard
  * or the chat of the agent picked (a pick opens its chat). Nothing needs scrolling up to reach the chat.
  */
+/**
+ * One scrolling column of the control center: a fixed head, then a clipped view of `body` from row `off`.
+ */
+function column(els: Els, key: string, props: Record<string, unknown>, head: unknown, body: unknown[], off: number): unknown {
+  return el(els, 'Box', { key, flexDirection: 'column', height: centerRows, overflow: 'hidden', gap: 'sm', ...props },
+    head,
+    el(els, 'Box', { key: `${key}:view`, flexGrow: 1, flexShrink: 1, position: 'relative', overflow: 'hidden' },
+      el(els, 'Box', { key: `${key}:body`, position: 'absolute', top: -off, left: 0, right: 0, flexDirection: 'column', gap: key === 'list' ? 'xs' : 'sm' }, ...body)))
+}
+
+/**
+ * The control center: the agent list on the left and, on the right, a tab row over the dashboard or the chat of the
+ * agent picked (a pick opens its chat). Each column scrolls by itself under the wheel; the tab row and the list's
+ * head stay put.
+ */
 function drawCenter($: Api, els: Els, s: Snapshot | null, isRich: boolean, isDesktop: boolean): unknown {
   const a = centerPick ? s?.agents.find(x => agentKey(x) === centerPick) ?? null : null
   const tab = centerTab === 'chat' && a ? 'chat' : 'dashboard'
   const setTab = (t: 'dashboard' | 'chat'): void => {
     centerTab = t
+    rightOff = t === 'chat' ? Number.MAX_SAFE_INTEGER : 0
     $.ui.invalidate('ui.render')
   }
-  const tabs = el(els, 'Box', { key: 'tabs', gap: 'sm', alignItems: 'center' },
+  const tabs = el(els, 'Box', { key: 'tabs', gap: 'sm', alignItems: 'center', flexShrink: 0 },
     el(els, 'Button', { key: 'tab:dashboard', label: 'Dashboard', variant: tab === 'dashboard' ? 'primary' : 'secondary', onPress: () => setTab('dashboard') }),
     a ? el(els, 'Button', { key: 'tab:chat', label: `Chat · ${a.role}`, variant: tab === 'chat' ? 'primary' : 'secondary', onPress: () => setTab('chat') }) : T(els, 'pick an agent on the left for its chat', { key: 'tab:hint', dimColor: true }))
   const body = tab === 'chat' && a
     ? chatBody($, els, chatOf(a), isRich)
     : [s ? drawDashboard($, els, s, isDesktop) : T(els, 'loading the agents…', { key: 'hint', dimColor: true })]
-  return el(els, 'Box', { key: 'center', flexDirection: 'row', gap: 'md' },
-    centerList($, els, s),
-    el(els, 'Box', { key: 'right', flexDirection: 'column', flexGrow: 1, flexShrink: 1, gap: 'sm' }, tabs, ...body))
+  const list = centerList($, els, s)
+  const listCols = listColsOf(centerCols)
+  const rightCols = Math.max(20, centerCols - listCols - 2)
+  // the view under each head: the pane less the head (and the gap under it)
+  listMax = Math.max(0, Math.ceil(rowsOf(list, listCols) * 1.1) - (centerRows - 3))
+  rightMax = Math.max(0, Math.ceil(rowsOf(body, rightCols) * 1.1) - (centerRows - 4))
+  listOff = Math.min(Math.max(0, listOff), listMax)
+  rightOff = Math.min(Math.max(0, rightOff), rightMax)
+  const where = (off: number, max: number): string => (max ? (off <= 0 ? 'top · scroll for more' : off >= max ? 'end' : `${Math.round((100 * off) / max)}%`) : '')
+  const head = el(els, 'Box', { key: 'list:head', flexDirection: 'column', flexShrink: 0 },
+    T(els, s ? `● ${s.counts.live} ✓ ${s.counts.done} ✗ ${s.counts.error + s.counts.dead} · ${s.agents.length} agents` : 'loading…', { key: 'sum', bold: true, wrap: 'truncate-end' }),
+    listMax ? T(els, where(listOff, listMax), { key: 'list:pos', dimColor: true, size: 'caption' }) : null)
+  const right = el(els, 'Box', { key: 'right:head', alignItems: 'center', gap: 'sm', flexShrink: 0 }, tabs, rightMax ? T(els, where(rightOff, rightMax), { key: 'right:pos', dimColor: true, size: 'caption' }) : null)
+  return el(els, 'Box', { key: 'center', flexDirection: 'row', gap: 'md', height: centerRows, overflow: 'hidden' },
+    column(els, 'list', { width: '17%', minWidth: LIST_MIN_COLS, flexShrink: 0 }, head, list, listOff),
+    column(els, 'right', { flexGrow: 1, flexShrink: 1 }, right, body, rightOff))
+}
+
+const listColsOf = (cols: number): number => Math.max(LIST_MIN_COLS, Math.floor(cols * 0.17))
+
+export type CenterScroll = { listOff: number; rightOff: number; listMax: number; rightMax: number; listLimit: number; cols: number; rows: number }
+
+/**
+ * The wheel over the control center: the column under the pointer moves (`by` rows, two a tick), the pane's window
+ * stays. Keys with no pointer move the right column. Near the list's end the next chunk of agents is drawn.
+ */
+export function scrollStep(st: CenterScroll, by: number, column: number | null, total: number): CenterScroll {
+  const step = Math.sign(by) * Math.max(2, Math.round(Math.abs(by) * 2))
+  if (column !== null && column >= 0 && column < listColsOf(st.cols)) {
+    const listOff = Math.max(0, Math.min(st.listOff + step, st.listMax))
+    const more = by > 0 && st.listLimit < total && listOff >= st.listMax - st.rows / 2
+    return { ...st, listOff, listLimit: more ? st.listLimit + LIST_CHUNK : st.listLimit }
+  }
+  return { ...st, rightOff: Math.max(0, Math.min(st.rightOff + step, st.rightMax)) }
+}
+
+function scrollCenter(by: number, column: number | null, total: number): void {
+  const st = scrollStep({ listOff, rightOff, listMax, rightMax, listLimit, cols: centerCols, rows: centerRows }, by, column, total)
+  listOff = st.listOff
+  rightOff = st.rightOff
+  listLimit = st.listLimit
 }
 
 /** agent-top's `ui.close` hook passes each closed pane id here (one hook per event: the engine takes one unmatched). */
@@ -523,6 +675,8 @@ export function registerChat(on: On, d: ChatDeps): void {
     const els = $.ui.resolve(e) as unknown as Els
     if (e.requestId === CENTER) {
       try {
+        centerCols = e.props.bodyColumns ?? centerCols
+        centerRows = Math.max(12, e.props.scroll?.bodyRows ?? e.viewport?.rows ?? centerRows)
         return drawCenter($, els, d.snapshot(), isRich, e.surface === 'desktop') as never
       } catch (err) {
         return T(els, `control center: ${err instanceof Error ? err.message : String(err)}`, { color: 'red', wrap: 'wrap' }) as never
@@ -541,14 +695,13 @@ export function registerChat(on: On, d: ChatDeps): void {
   })
 
   // the band: live agents, each a press away from its chat
-  // The center scrolls as one page. Near its end the list draws the next chunk of agents: no button to press.
+  // The center's columns scroll by themselves (scrollCenter); the pane's own window never moves. A plugin's
+  // `$.ui.scroll` passes on.
   on('ui.scroll', { requestId: CENTER }, async ($, e, next) => {
-    const total = d.snapshot()?.agents.length ?? 0
-    if (e.by > 0 && listLimit < total && e.offset + e.bodyRows >= e.contentRows - Math.max(4, e.bodyRows / 2)) {
-      listLimit += LIST_CHUNK
-      $.ui.invalidate('ui.render')
-    }
-    return next(e)
+    if (e.origin.kind !== 'person') return next(e)
+    scrollCenter(e.by, e.pointer ? e.pointer.column : null, d.snapshot()?.agents.length ?? 0)
+    $.ui.invalidate('ui.render')
+    return {}
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {

@@ -1,5 +1,6 @@
 // Tests of the agent-top mod (run: `claude plugin test hooks`, a Claude Code with mods). `process.run` is stubbed with
 // fixture JSON of `agent-top --json`; nothing reads real agents. Each test loads the module afresh.
+import { rowsOf, scrollStep } from './agent-chat'
 import { activitySvg, attention, barsSvg, costHourSvg, donutSvg, failureCauses, limitEta, limitsSvg, modelsSvg, progressSvg, resumeRows, stageLabel, tiles, timelineSvg, toolRows } from './agent-dashboard'
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, TestBody } from 'claude-code/testing'
@@ -2298,7 +2299,7 @@ test('the control center asks agent-top for --stats while it is open, and only t
   expect(calls.some(c => c.includes('--stats'))).toBe(true)
 })
 
-test('the control center list draws every agent up to a chunk of 100, with no button to page it', async ($, on) => {
+test('the control center scrolls in two columns of its own: each a clipped view from its row, the window held', async ($, on) => {
   mock.clock(on)
   const many = Array.from({ length: 130 }, (_, i) => agent({ role: `a${i}`, dir_name: `a${i}` }))
   on('command.register', REGISTERED)
@@ -2309,14 +2310,45 @@ test('the control center list draws every agent up to a chunk of 100, with no bu
   on('ui.scroll', () => ({}))
   on('ui.toast', DONE_VOID)
   on('ui.status', DONE_VOID)
-  on('process.run', ($, e) => ran(e.argv.includes('chat') ? CHAT_JSON(true) : snapshot(many)))
+  on('process.run', ($, e) => ran(e.argv.includes('chat') ? CHAT_JSON(true) : snapshot(many, DASH_EXTRA)))
   await run($, '--full', 'agent-top')
   const pane = await $.ui.mount({ ...PANE, requestId: 'delamain-center', props: { ...PANE.props, placement: 'full', bodyColumns: 160, scroll: { offset: 0, bodyRows: 30 } }, surface: 'desktop' })
-  const picks = (await pane.findAll({ type: 'Button' })).filter(b => (b.key ?? '').startsWith('pick:')).length
-  expect(picks).toBe(100)
-  expect(await pane.find({ key: 'list:down' })).toBeUndefined()
-  expect(JSON.stringify(await pane.drawn())).toContain('100 of 130 · scroll down for the next 30')
+  const tree = await pane.drawn()
+  const d = JSON.stringify(tree)
+  expect(d).toContain('"key":"center","flexDirection":"row","gap":"md","height":30,"overflow":"hidden"') // the pane's height: no window to scroll
+  expect(d).toContain('"key":"list:body","position":"absolute","top":0')
+  expect(d).toContain('"key":"right:body","position":"absolute","top":0')
+  expect((d.match(/"key":"pick:/g) ?? []).length).toBe(100) // a chunk of the list, no button
+  expect(d).toContain('100 of 130 · scroll down for the next 30')
+  expect(d).toContain('top · scroll for more') // both columns are taller than the pane
+  // the estimate the scroll limits come from: the dashboard and the list run well past 30 rows, not past 1000
+  const find = (n: unknown, key: string): unknown => {
+    if (!n || typeof n !== 'object') return undefined
+    const x = n as { props?: { key?: string }; children?: unknown[] }
+    if (x.props?.key === key) return x
+    for (const c of x.children ?? []) { const f = find(c, key); if (f) return f }
+    return undefined
+  }
+  const rightRows = rowsOf(find(tree, 'right:body'), 130)
+  const listRows = rowsOf(find(tree, 'list:body'), 27)
+  expect(rightRows).toBeGreaterThan(60)
+  expect(rightRows).toBeLessThan(1000)
+  expect(listRows).toBeGreaterThan(200) // 100 agents, two lines and a gap each
+  await pane.press({ key: 'pick:stage-a/a3' })
+  expect(JSON.stringify(await pane.drawn())).toContain('Chat · a3')
   await pane.unmount()
+})
+
+test('the wheel moves the column under the pointer, within its limits; the list end draws the next chunk', () => {
+  const st = { listOff: 0, rightOff: 0, listMax: 50, rightMax: 80, listLimit: 100, cols: 160, rows: 30 }
+  expect(scrollStep(st, 3, 5, 130)).toMatchObject({ listOff: 6, rightOff: 0 }) // column 5 of 160: the list
+  expect(scrollStep(st, 3, 100, 130)).toMatchObject({ listOff: 0, rightOff: 6 }) // the right side
+  expect(scrollStep(st, 30, null, 130)).toMatchObject({ rightOff: 60 }) // a page key, no pointer: the right side
+  expect(scrollStep(st, -1, 100, 130).rightOff).toBe(0) // not above the top
+  expect(scrollStep({ ...st, rightOff: 79 }, 5, 100, 130).rightOff).toBe(80) // nor past the end
+  expect(scrollStep({ ...st, listOff: 40 }, 1, 5, 130).listLimit).toBe(200) // near the end: the next chunk
+  expect(scrollStep({ ...st, listOff: 40 }, 1, 5, 100).listLimit).toBe(100) // all drawn already
+  expect(scrollStep(st, 1, 5, 130).listLimit).toBe(100)
 })
 
 test('the charts keep their height through a redraw', async ($, on) => {
