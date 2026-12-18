@@ -558,9 +558,8 @@ function drawDashboard($: Api, els: Els, s: Snapshot, isDesktop: boolean): unkno
     : panel(els, 'dash:att', 'Needs attention', '', T(els, 'nothing: no failure, quiet agent, overdue question or limit off pace', { key: 'att:none', dimColor: true }))
 
   const charts: unknown[] = []
+  const tail: unknown[] = [] // plan progress and the agents over time: long, at the dashboard's end
   if (hasSvg) {
-    charts.push(panel(els, 'dash:plan', 'Plan progress', 'per stage: its plan items by status', chart(els, 'svg:plan', progressSvg(s, 1100), 'plan progress per stage')))
-    charts.push(panel(els, 'dash:timeline', 'Agents over time', 'each lane one agent, from its start to its last event; live ones run to now', chart(els, 'svg:timeline', timelineSvg(s, 1100), 'timeline of the agents\' runs')))
     charts.push(el(els, 'Box', { key: 'dash:row1', flexDirection: 'row', flexWrap: 'wrap', gap: 'sm' },
       panel(els, 'dash:states', 'States', '', chart(els, 'svg:states', donutSvg(s), 'agents by state')),
       panel(els, 'dash:activity', 'Last 24 hours', 'per hour', chart(els, 'svg:activity', activitySvg(s), 'agents started and finished per hour')),
@@ -613,9 +612,14 @@ function drawDashboard($: Api, els: Els, s: Snapshot, isDesktop: boolean): unkno
           T(els, j.text, { wrap: 'truncate-end' })))
       : [T(els, 'no journal lines today', { key: 'j:none', dimColor: true })]))
 
+  if (hasSvg) {
+    tail.push(panel(els, 'dash:plan', 'Plan progress', 'per stage: its plan items by status', chart(els, 'svg:plan', progressSvg(s, 1100), 'plan progress per stage')))
+    tail.push(panel(els, 'dash:timeline', 'Agents over time', 'each lane one agent, from its start to its last event; live ones run to now', chart(els, 'svg:timeline', timelineSvg(s, 1100), 'timeline of the agents\' runs')))
+  }
   return el(els, 'Box', { key: 'dash', flexDirection: 'column', gap: 'sm' },
     head, tileRow, attBox, ...charts,
-    el(els, 'Box', { key: 'dash:row3', flexDirection: 'row', flexWrap: 'wrap', gap: 'sm' }, stageBox, qBox, jBox))
+    el(els, 'Box', { key: 'dash:row3', flexDirection: 'row', flexWrap: 'wrap', gap: 'sm' }, stageBox, qBox, jBox),
+    ...tail)
 }
 
 /**
@@ -663,12 +667,17 @@ function drawCenter($: Api, els: Els, s: Snapshot | null, isRich: boolean, isDes
     listLimit = st.listLimit
     $.ui.invalidate('ui.render')
   }
-  const where = (off: number, max: number): string => (max ? (off <= 0 ? 'top' : off >= max ? 'end' : `${Math.round((100 * off) / max)}%`) : '')
+  // how many agents lie above and below the view, from the rows each takes on average
+  const drawnCount = Math.min(listLimit, s ? filterAgents(s.agents, listFilter).length : 0)
+  const perAgent = drawnCount ? Math.max(1, (listMax + centerRows - 3) / 1.1 / drawnCount) : 1
+  const above = Math.min(drawnCount, Math.round(listOff / perAgent))
+  const below = Math.max(0, drawnCount - above - Math.floor((centerRows - 6) / perAgent))
   const arrow = (dir: 1 | -1): unknown => {
     const isOff = dir < 0 ? listOff <= 0 : listOff >= listMax
+    const note = !listMax ? '' : dir < 0 ? (above ? `${above} above` : 'top') : below && !isOff ? `${below} below` : 'end'
     return el(els, 'Box', { key: `list:${dir < 0 ? 'upbar' : 'downbar'}`, flexShrink: 0, justifyContent: 'center', alignItems: 'center', gap: 'sm' },
-      el(els, 'Button', { key: `list:${dir < 0 ? 'up' : 'down'}`, label: dir < 0 ? '▲' : '▼', variant: 'secondary', dimColor: isOff || !listMax, onPress: () => page(dir) }),
-      listMax ? T(els, where(listOff, listMax), { key: `list:${dir < 0 ? 'up' : 'down'}:pos`, dimColor: true, size: 'caption' }) : null)
+      el(els, 'Button', { key: `list:${dir < 0 ? 'up' : 'down'}`, label: dir < 0 ? '▲ up' : '▼ down', variant: 'secondary', dimColor: isOff || !listMax, onPress: () => page(dir) }),
+      note ? T(els, note, { key: `list:${dir < 0 ? 'up' : 'down'}:pos`, dimColor: true, size: 'caption' }) : null)
   }
   const setFilter = (f: Partial<ListFilter>): void => {
     listFilter = { ...listFilter, ...f }

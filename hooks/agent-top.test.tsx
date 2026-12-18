@@ -2156,15 +2156,17 @@ test('the footer has a `full` button left of the counts: a press opens the contr
   await ui.unmount()
 })
 
-test('the footer menu left of `full` puts a delamain command in the prompt box; its center item opens the center', async ($, on) => {
+test('the footer `delamain ▾` left of `full` opens a menu of the commands: a pick drafts it, its center item opens the center', async ($, on) => {
   const clock = mock.clock(on)
   const opened: Row[] = []
   const filled: Row[] = []
+  const closed: string[] = []
   on('command.register', REGISTERED)
   on('session.surfaces', () => ({ value: ['desktop'] }))
   on('session.info', () => ({ value: { platform: 'windows' } }) as never)
   on('ui.panes', () => ({ value: [] }))
   on('ui.open', ($, e) => (opened.push({ ...e }), { value: { isPlaced: true } }))
+  on('ui.close', ($, e) => (closed.push(e.id), { value: undefined }) as never)
   on('ui.scroll', () => ({}))
   on('ui.toast', DONE_VOID)
   on('ui.status', DONE_VOID)
@@ -2177,14 +2179,20 @@ test('the footer menu left of `full` puts a delamain command in the prompt box; 
   const d = JSON.stringify(await ui.drawn())
   expect(d.indexOf('"key":"agent-top-menu"')).toBeGreaterThan(-1)
   expect(d.indexOf('"key":"agent-top-menu"')).toBeLessThan(d.indexOf('"key":"agent-top-full"')) // left of `full`
-  expect(d).toContain('hub · start or take over a stage')
-  await ui.select({ key: 'agent-top-menu', value: 'status' })
-  expect(filled.at(-1)?.text).toBe('/delamain:status')
-  await ui.select({ key: 'agent-top-menu', value: 'hub' })
-  expect(filled.at(-1)?.text).toBe('/delamain:hub ')
-  await ui.select({ key: 'agent-top-menu', value: 'center' })
-  expect(opened.find(o => o.id === 'delamain-center')?.placement).toBe('full')
+  expect(d).not.toContain('"type":"Select"') // the desktop footer draws no Select
+  await ui.press({ key: 'agent-top-menu' })
+  expect(opened.at(-1)?.id).toBe('delamain-menu')
   await ui.unmount()
+  const menu = await $.ui.mount({ ...PANE, requestId: 'delamain-menu', surface: 'desktop' })
+  expect(JSON.stringify(await menu.drawn())).toContain('hub · start or take over a stage')
+  await menu.press({ key: 'menu:status' })
+  expect(closed).toContain('delamain-menu')
+  expect(filled.at(-1)?.text).toBe('/delamain:status')
+  await menu.press({ key: 'menu:hub' })
+  expect(filled.at(-1)?.text).toBe('/delamain:hub ')
+  await menu.press({ key: 'menu:center' })
+  expect(opened.find(o => o.id === 'delamain-center')?.placement).toBe('full')
+  await menu.unmount()
 })
 
 // ---------------------------------------------------------------- the dashboard on top of the control center
@@ -2355,6 +2363,11 @@ test('the control center: the list a paged column of the window height, the dash
   expect(d).toContain('"key":"list:up"')
   expect(d.indexOf('"key":"list:up"')).toBeLessThan(d.indexOf('"key":"list:body"')) // ▲ above the list
   expect(d.indexOf('"key":"list:down"')).toBeGreaterThan(d.indexOf('"key":"list:body"')) // ▼ under it
+  expect(d).toContain('▲ up')
+  expect(d).toContain('▼ down')
+  expect(d).toMatch(/"\d+ below"/) // the arrows say different things: what lies above, what lies below
+  expect(d.indexOf('"key":"dash:plan"')).toBeGreaterThan(d.indexOf('"key":"dash:row3"')) // plan progress and the timeline end the dashboard
+  expect(d.indexOf('"key":"dash:timeline"')).toBeGreaterThan(d.indexOf('"key":"dash:plan"'))
   // the dashboard beside it: as long as it is, in the flow, for the pane's own scrolling
   expect(d).toContain('"key":"right","flexDirection":"column","flexGrow":1')
   expect(d).not.toContain('right:body')
