@@ -68,7 +68,10 @@ let centerTab: 'dashboard' | 'chat' = 'dashboard' // what the control center's r
 // pointer, and each column draws its content from that row, clipped to the pane.
 let listOff = 0 // rows the agent list is scrolled down
 let listMax = 0 // the furthest each can go, from the last drawing's estimate of its height
-let centerOffset = 0 // the row the pane's window shows first: where the list is drawn
+let centerOffset = 0 // the row the list is drawn from: where the window stood once it stopped
+let seenOffset = 0 // where the window stands now, as the last drawing was told
+let settle: { cancel(): void } | null = null
+const SETTLE_MS = 250 // the window still this long: the scroll has stopped, the list moves to it
 let centerCols = 160 // the pane's width in cells and rows, as last drawn
 let centerRows = 40
 const memos = new Map<string, { deps: unknown[]; value: unknown }>()
@@ -606,7 +609,7 @@ function drawDashboard($: Api, els: Els, s: Snapshot, isDesktop: boolean): unkno
  * One scrolling column of the control center: a fixed head, then a clipped view of `body` from row `off`.
  */
 function column(els: Els, key: string, props: Record<string, unknown>, head: unknown, body: unknown[], off: number): unknown {
-  return el(els, 'Box', { key, flexDirection: 'column', height: centerRows, overflow: 'hidden', gap: 'sm', ...props },
+  return el(els, 'Box', { key, flexDirection: 'column', height: centerRows - 1, overflow: 'hidden', gap: 'sm', ...props },
     head,
     el(els, 'Box', { key: `${key}:view`, flexGrow: 1, flexShrink: 1, position: 'relative', overflow: 'hidden' },
       el(els, 'Box', { key: `${key}:body`, position: 'absolute', top: -off, left: 0, right: 0, flexDirection: 'column', gap: key === 'list' ? 'xs' : 'sm' }, ...body)))
@@ -654,9 +657,12 @@ function drawCenter($: Api, els: Els, s: Snapshot | null, isRich: boolean, isDes
     T(els, s ? `● ${s.counts.live} ✓ ${s.counts.done} ✗ ${s.counts.error + s.counts.dead} · ${s.agents.length} agents` : 'loading…', { key: 'sum', bold: true, wrap: 'truncate-end' }),
     pager('list', listOff, listMax))
   // The list is a column of the window's height, turned by ▲ ▼; the dashboard or chat beside it is as long as it is
-  // and the pane scrolls it under the wheel as the surface scrolls any pane. The list follows the window: it is drawn
-  // from the row the window shows first, so it comes back into place a redraw after each move.
-  return el(els, 'Box', { key: 'center', flexDirection: 'row', gap: 'md' },
+  // and the pane scrolls it under the wheel as the surface scrolls any pane. The list follows the window: once a
+  // scroll stops it is drawn from the row the window shows first (it rides the page while the page moves).
+  // 20 px from the window's top and left edges: a row on top, two and a half cells at the side (a cell ~8 px)
+  // at least the window's height: a short chat beside it would otherwise cut the list (drawn over the lane, out of
+  // the flow) at the chat's end
+  return el(els, 'Box', { key: 'center', flexDirection: 'row', gap: 'md', paddingTop: 1, paddingLeft: 2.5, paddingRight: 1, minHeight: centerRows },
     el(els, 'Box', { key: 'list:lane', width: '17%', minWidth: LIST_MIN_COLS, flexShrink: 0, position: 'relative' },
       el(els, 'Box', { key: 'list:follow', position: 'absolute', top: centerOffset, left: 0, right: 0 },
         column(els, 'list', { flexGrow: 1 }, head, list, listOff))),
@@ -692,7 +698,18 @@ export function registerChat(on: On, d: ChatDeps): void {
     const els = $.ui.resolve(e) as unknown as Els
     if (e.requestId === CENTER) {
       try {
-        centerOffset = Math.max(0, e.props.scroll?.offset ?? 0)
+        // the list follows the window only once it stops: moved on every step of a scroll, it jerked
+        const at = Math.max(0, e.props.scroll?.offset ?? 0)
+        if (at !== seenOffset) {
+          seenOffset = at
+          settle?.cancel()
+          settle = $.clock.after(SETTLE_MS, () => {
+            settle = null
+            if (centerOffset === seenOffset) return
+            centerOffset = seenOffset
+            $.ui.invalidate('ui.render')
+          })
+        }
         centerCols = e.props.bodyColumns ?? centerCols
         centerRows = Math.max(12, e.props.scroll?.bodyRows ?? e.viewport?.rows ?? centerRows)
         return drawCenter($, els, d.snapshot(), isRich, e.surface === 'desktop') as never

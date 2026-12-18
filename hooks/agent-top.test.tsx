@@ -2300,7 +2300,7 @@ test('the control center asks agent-top for --stats while it is open, and only t
 })
 
 test('the control center: the list a paged column of the window height, the dashboard beside it in the pane\'s own scrolling', async ($, on) => {
-  mock.clock(on)
+  const clock = mock.clock(on)
   const many = Array.from({ length: 130 }, (_, i) => agent({ role: `a${i}`, dir_name: `a${i}` }))
   on('command.register', REGISTERED)
   on('session.surfaces', () => ({ value: ['desktop'] }))
@@ -2316,7 +2316,8 @@ test('the control center: the list a paged column of the window height, the dash
   const tree = await pane.drawn()
   const d = JSON.stringify(tree)
   // the list: a column of the pane's height, a clipped view turned by ▲ ▼
-  expect(d).toContain('"key":"list","flexDirection":"column","height":30,"overflow":"hidden"')
+  expect(d).toContain('"key":"list","flexDirection":"column","height":29,"overflow":"hidden"')
+  expect(d).toContain('"key":"center","flexDirection":"row","gap":"md","paddingTop":1,"paddingLeft":2.5,"paddingRight":1,"minHeight":30') // 20 px from the top and left edges
   expect(d).toContain('"key":"list:body","position":"absolute","top":0')
   expect((d.match(/"key":"pick:/g) ?? []).length).toBe(100) // a chunk of the list
   expect(d).toContain('100 of 130 · scroll down for the next 30')
@@ -2342,6 +2343,9 @@ test('the control center: the list a paged column of the window height, the dash
   // the list follows the window: drawn from the row the window shows first
   expect(d).toContain('"key":"list:follow","position":"absolute","top":0')
   const down = await $.ui.mount({ ...PANE, requestId: 'delamain-center', props: { ...PANE.props, placement: 'full', bodyColumns: 160, scroll: { offset: 57, bodyRows: 30 } }, surface: 'desktop' })
+  // not while the window moves: once it has stood still a moment
+  expect(JSON.stringify(await down.drawn())).toContain('"key":"list:follow","position":"absolute","top":0')
+  await clock.advance(300)
   expect(JSON.stringify(await down.drawn())).toContain('"key":"list:follow","position":"absolute","top":57')
   await down.unmount()
 })
