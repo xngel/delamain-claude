@@ -49,6 +49,7 @@ type Chat = {
 const CHAT_PREFIX = 'delamain-chat-'
 export const CENTER = 'delamain-center'
 const LIST_MIN_COLS = 24
+const LIST_CHUNK = 100 // agents the center's list adds each time the window reaches its end
 const TICK_MS = 2000
 const IDLE_EVERY = 5 // ticks between polls of a finished agent's chat
 const STOP_ARM_MS = 10_000
@@ -60,9 +61,7 @@ let timer: Timer | null = null
 let centerOpen = false
 let centerPick: string | null = null
 let centerTab: 'dashboard' | 'chat' = 'dashboard' // what the control center's right side shows
-let lastCenterCols = 160 // the center pane's width in cells, as last drawn
-let centerOffset = 0 // the row the center pane's window shows first: the list is held there, in view
-let listTop = 0 // the first agent the control center's list shows (it pages: a surface other than the terminal scrolls the whole tree)
+let listLimit = LIST_CHUNK // how many agents the center's list draws; scrolling to the end adds the next chunk
 let bandHidden: string | null = null // the live set the person hid the band for
 let deps: ChatDeps | null = null
 
@@ -354,16 +353,13 @@ export function chatBody($: Api, els: Els, c: Chat, isRich: boolean): unknown[] 
 }
 
 /**
- * The control center's agent list: a narrow column as tall as the window, two lines an agent (its state, role and
- * age; what it does now or said last), paged with `↑` / `↓` (only the terminal scrolls a Box inside the tree, so the
- * list shows what fits and keeps the picked agent in view).
+ * The control center's agent list: a narrow column, two lines an agent (its state, role and age; what it does now or
+ * said last). It draws the first LIST_CHUNK agents; the window reaching the page's end adds the next chunk.
  */
-function centerList($: Api, els: Els, s: Snapshot | null, rows: number, offset: number): unknown {
+function centerList($: Api, els: Els, s: Snapshot | null): unknown {
   const agents = s?.agents ?? []
-  const size = Math.max(4, Math.floor((rows - 5) / 2.6))
-  listTop = Math.min(Math.max(0, listTop), Math.max(0, agents.length - size))
-  const shown = agents.slice(listTop, listTop + size)
-  const rest = agents.length - listTop - shown.length
+  const shown = agents.slice(0, listLimit)
+  const rest = agents.length - shown.length
   const cards = shown.map(a => {
     const key = agentKey(a)
     const b = badgeOf(a)
@@ -377,11 +373,9 @@ function centerList($: Api, els: Els, s: Snapshot | null, rows: number, offset: 
         T(els, nowText(a), { key: `${key}:now`, dimColor: !a.alive, color: a.alive ? 'green' : undefined, size: 'caption', wrap: 'truncate-end' })))
   })
   return el(els, 'Box', { key: 'list', flexDirection: 'column', width: '17%', minWidth: LIST_MIN_COLS, gap: 'xs', flexShrink: 0 },
-    offset > 0 ? el(els, 'Box', { key: 'list:hold', height: offset, flexShrink: 0 }) : null,
     T(els, s ? `● ${s.counts.live} ✓ ${s.counts.done} ✗ ${s.counts.error + s.counts.dead} · ${agents.length} agents` : 'loading…', { key: 'sum', bold: true, wrap: 'truncate-end' }),
-    listTop > 0 ? el(els, 'Button', { key: 'list:up', label: `↑ ${listTop} more`, plain: true, dimColor: true, onPress: () => { listTop = Math.max(0, listTop - size); $.ui.invalidate('ui.render') } }) : null,
     ...(cards.length ? cards : [T(els, 'no agents in these stages', { key: 'none', dimColor: true })]),
-    rest > 0 ? el(els, 'Button', { key: 'list:down', label: `↓ ${rest} more`, plain: true, dimColor: true, onPress: () => { listTop += size; $.ui.invalidate('ui.render') } }) : null)
+    rest > 0 ? T(els, `${shown.length} of ${agents.length} · scroll down for the next ${Math.min(LIST_CHUNK, rest)}`, { key: 'list:more', dimColor: true, size: 'caption' }) : null)
 }
 
 function pick($: Api, a: Agent): void {
@@ -389,6 +383,7 @@ function pick($: Api, a: Agent): void {
   centerTab = 'chat'
   const c = chatOf(a)
   $.ui.invalidate('ui.render')
+  void $.ui.scroll({ in: CENTER, to: 'start' }).catch(() => undefined) // the chat opens at the top: bring it in view
   void fetchChat($, c)
 }
 
@@ -496,7 +491,7 @@ function drawDashboard($: Api, els: Els, s: Snapshot, isDesktop: boolean): unkno
  * The control center: the agent list on the left, as tall as the window; on the right a tab row, then the dashboard
  * or the chat of the agent picked (a pick opens its chat). Nothing needs scrolling up to reach the chat.
  */
-function drawCenter($: Api, els: Els, s: Snapshot | null, isRich: boolean, isDesktop: boolean, rows: number, offset = 0): unknown {
+function drawCenter($: Api, els: Els, s: Snapshot | null, isRich: boolean, isDesktop: boolean): unknown {
   const a = centerPick ? s?.agents.find(x => agentKey(x) === centerPick) ?? null : null
   const tab = centerTab === 'chat' && a ? 'chat' : 'dashboard'
   const setTab = (t: 'dashboard' | 'chat'): void => {
@@ -510,7 +505,7 @@ function drawCenter($: Api, els: Els, s: Snapshot | null, isRich: boolean, isDes
     ? chatBody($, els, chatOf(a), isRich)
     : [s ? drawDashboard($, els, s, isDesktop) : T(els, 'loading the agents…', { key: 'hint', dimColor: true })]
   return el(els, 'Box', { key: 'center', flexDirection: 'row', gap: 'md' },
-    centerList($, els, s, rows, offset),
+    centerList($, els, s),
     el(els, 'Box', { key: 'right', flexDirection: 'column', flexGrow: 1, flexShrink: 1, gap: 'sm' }, tabs, ...body))
 }
 
@@ -528,9 +523,7 @@ export function registerChat(on: On, d: ChatDeps): void {
     const els = $.ui.resolve(e) as unknown as Els
     if (e.requestId === CENTER) {
       try {
-        centerOffset = e.props.scroll?.offset ?? 0
-        lastCenterCols = e.props.bodyColumns ?? lastCenterCols
-        return drawCenter($, els, d.snapshot(), isRich, e.surface === 'desktop', Math.max(12, e.props.scroll?.bodyRows ?? e.viewport?.rows ?? 40), centerOffset) as never
+        return drawCenter($, els, d.snapshot(), isRich, e.surface === 'desktop') as never
       } catch (err) {
         return T(els, `control center: ${err instanceof Error ? err.message : String(err)}`, { color: 'red', wrap: 'wrap' }) as never
       }
@@ -548,15 +541,12 @@ export function registerChat(on: On, d: ChatDeps): void {
   })
 
   // the band: live agents, each a press away from its chat
-  // The center scrolls in two parts. The wheel over the agent list pages the list alone and the window stays; anywhere
-  // else the window moves as usual, and the list is drawn from the row the window then shows, so it stays in view.
+  // The center scrolls as one page. Near its end the list draws the next chunk of agents: no button to press.
   on('ui.scroll', { requestId: CENTER }, async ($, e, next) => {
-    const p = e.pointer
-    const listCols = Math.max(LIST_MIN_COLS, Math.floor(lastCenterCols * 0.17))
-    if (e.origin.kind === 'person' && p && p.column >= 0 && p.column < listCols && e.by !== 0) {
-      listTop = Math.max(0, listTop + Math.sign(e.by) * Math.max(1, Math.round(Math.abs(e.by) / 2)))
+    const total = d.snapshot()?.agents.length ?? 0
+    if (e.by > 0 && listLimit < total && e.offset + e.bodyRows >= e.contentRows - Math.max(4, e.bodyRows / 2)) {
+      listLimit += LIST_CHUNK
       $.ui.invalidate('ui.render')
-      return {}
     }
     return next(e)
   })

@@ -2298,9 +2298,9 @@ test('the control center asks agent-top for --stats while it is open, and only t
   expect(calls.some(c => c.includes('--stats'))).toBe(true)
 })
 
-test('the control center list is as tall as the window: it pages with ↑ / ↓ instead of growing', async ($, on) => {
+test('the control center list draws every agent up to a chunk of 100, with no button to page it', async ($, on) => {
   mock.clock(on)
-  const many = Array.from({ length: 30 }, (_, i) => agent({ role: `a${i}`, dir_name: `a${i}` }))
+  const many = Array.from({ length: 130 }, (_, i) => agent({ role: `a${i}`, dir_name: `a${i}` }))
   on('command.register', REGISTERED)
   on('session.surfaces', () => ({ value: ['desktop'] }))
   on('session.info', () => ({ value: { platform: 'macos' } }) as never)
@@ -2312,18 +2312,14 @@ test('the control center list is as tall as the window: it pages with ↑ / ↓ 
   on('process.run', ($, e) => ran(e.argv.includes('chat') ? CHAT_JSON(true) : snapshot(many)))
   await run($, '--full', 'agent-top')
   const pane = await $.ui.mount({ ...PANE, requestId: 'delamain-center', props: { ...PANE.props, placement: 'full', bodyColumns: 160, scroll: { offset: 0, bodyRows: 30 } }, surface: 'desktop' })
-  const picks = async () => (await pane.findAll({ type: 'Button' })).filter(b => (b.key ?? '').startsWith('pick:')).length
-  expect(await picks()).toBe(9) // (30 rows - 5) / 2.6
-  expect(await pane.find({ key: 'list:up' })).toBeUndefined()
-  expect((await pane.find({ key: 'list:down' }))?.text ?? JSON.stringify(await pane.find({ key: 'list:down' }))).toContain('21 more')
-  await pane.press({ key: 'list:down' })
-  expect(await pane.find({ key: 'pick:stage-a/a9' })).toBeDefined()
-  expect(await pane.find({ key: 'pick:stage-a/a0' })).toBeUndefined()
-  expect(await pane.find({ key: 'list:up' })).toBeDefined()
+  const picks = (await pane.findAll({ type: 'Button' })).filter(b => (b.key ?? '').startsWith('pick:')).length
+  expect(picks).toBe(100)
+  expect(await pane.find({ key: 'list:down' })).toBeUndefined()
+  expect(JSON.stringify(await pane.drawn())).toContain('100 of 130 · scroll down for the next 30')
   await pane.unmount()
 })
 
-test('the center list is held at the row the window shows, and the charts keep their height through a redraw', async ($, on) => {
+test('the charts keep their height through a redraw', async ($, on) => {
   mock.clock(on)
   const many = Array.from({ length: 30 }, (_, i) => agent({ role: `a${i}`, dir_name: `a${i}` }))
   on('command.register', REGISTERED)
@@ -2337,12 +2333,8 @@ test('the center list is held at the row the window shows, and the charts keep t
   on('process.run', ($, e) => ran(e.argv.includes('chat') ? CHAT_JSON(true) : snapshot(many)))
   await run($, '--full', 'agent-top')
   const top = await $.ui.mount({ ...PANE, requestId: 'delamain-center', props: { ...PANE.props, placement: 'full', bodyColumns: 160, scroll: { offset: 0, bodyRows: 30 } }, surface: 'desktop' })
-  expect(await top.find({ key: 'list:hold' })).toBeUndefined()
   const svgs = (await top.findAll({ type: 'Svg' })) as unknown as { props: { height?: number } }[]
   expect(svgs.length).toBeGreaterThan(0)
   expect(svgs.every(x => typeof x.props.height === 'number' && x.props.height > 0)).toBe(true)
   await top.unmount()
-  const down = await $.ui.mount({ ...PANE, requestId: 'delamain-center', props: { ...PANE.props, placement: 'full', bodyColumns: 160, scroll: { offset: 40, bodyRows: 30 } }, surface: 'desktop' })
-  expect(JSON.stringify(await down.find({ key: 'list:hold' }))).toContain('"height":40')
-  await down.unmount()
 })
