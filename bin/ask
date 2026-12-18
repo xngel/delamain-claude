@@ -53,7 +53,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import fcntl
 import json
 import os
 import re
@@ -65,6 +64,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import hubcore as hc  # noqa: E402
+import procs  # noqa: E402
 
 ROOT = hc.root()
 FILENAME = "questions.md"
@@ -229,13 +229,13 @@ class Locked:
 
     def __enter__(self):
         self.dir.mkdir(parents=True, exist_ok=True)
-        self.fd = os.open(self.dir / ".questions.lock", os.O_RDWR | os.O_CREAT, 0o644)
-        fcntl.flock(self.fd, fcntl.LOCK_EX)
+        self.fd = open(self.dir / ".questions.lock", "a")
+        procs.lock_fh(self.fd)
         return self
 
     def __exit__(self, *exc):
-        fcntl.flock(self.fd, fcntl.LOCK_UN)
-        os.close(self.fd)
+        procs.unlock_fh(self.fd)
+        self.fd.close()
 
 
 def atomic_write(path: Path, text: str) -> None:

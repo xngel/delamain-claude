@@ -57,7 +57,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import fcntl
 import glob
 import hashlib
 import importlib.machinery
@@ -76,6 +75,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import hubcore as hc  # noqa: E402
+import procs  # noqa: E402
 import autopilot  # noqa: E402
 import quota_reset  # noqa: E402
 import session_effort  # noqa: E402
@@ -249,17 +249,16 @@ class TickLock:
         path = wd_dir() / "lock"
         path.parent.mkdir(parents=True, exist_ok=True)
         self.fh = open(path, "a")
-        try:
-            fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if procs.lock_fh(self.fh, blocking=False):
             self.held = True
-        except OSError:
+        else:
             self.fh.close()
             self.fh = None
         return self
 
     def __exit__(self, *exc):
         if self.fh is not None:
-            fcntl.flock(self.fh, fcntl.LOCK_UN)
+            procs.unlock_fh(self.fh)
             self.fh.close()
 
 
@@ -864,13 +863,12 @@ def wake_agent_send(stage: str, rec: dict, o: dict, text: str, dry: bool) -> dic
 
 def pid_alive(pid) -> bool:
     try:
-        os.kill(int(pid), 0)
-    except (ProcessLookupError, ValueError, TypeError, OverflowError):
+        pid = int(pid)
+    except (ValueError, TypeError, OverflowError):
         return False
-    except PermissionError:
-        return True
-    except OSError:
+    if pid <= 0:
         return False
+    return procs.pid_exists(pid) is not False
     return True
 
 

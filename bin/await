@@ -54,7 +54,6 @@ import argparse
 import datetime as dt
 import os
 import re
-import select
 import shutil
 import signal
 import subprocess
@@ -65,7 +64,7 @@ from pathlib import Path
 # A supervisor signalled while it is still importing (~0.2 s) must still journal its line: note the signal now, act on
 # it once the wait starts (run_wait). The real handlers replace these.
 EARLY_SIGNALS: list = []
-STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+STOP_SIGNALS = tuple(getattr(signal, n) for n in ("SIGTERM", "SIGHUP", "SIGINT") if hasattr(signal, n))
 DETACHED = False  # a supervisor started by `await` itself: nobody reads its stdout or its exit code
 if "--wait" in sys.argv:
     for _sig in STOP_SIGNALS:
@@ -76,6 +75,9 @@ if "--wait" in sys.argv:
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import hubcore as hc  # noqa: E402
+import procs  # noqa: E402
+
+CANCEL_SUFFIX = ".cancel"  # native Windows: a stop request is this file next to the log (no catchable SIGTERM)
 
 DEFAULT_TIMEOUT = "2h"
 KILL_GRACE_S = 5.0
@@ -132,13 +134,7 @@ def signal_group(pgid: int, sig: int) -> bool:
     init), which is a stopped command; with a live member of another uid it means the signal went nowhere. Either way
     it must not be a traceback: that took the supervisor down without its journal line. The caller tells the two apart
     by whether the leader exits."""
-    try:
-        os.killpg(pgid, sig)
-    except ProcessLookupError:
-        pass
-    except PermissionError:
-        return False
-    return True
+    return procs.kill_group(pgid, hard=(sig != signal.SIGTERM))
 
 
 def stop_group(proc: subprocess.Popen) -> str:
@@ -151,7 +147,7 @@ def stop_group(proc: subprocess.Popen) -> str:
         proc.wait(timeout=KILL_GRACE_S)
     except subprocess.TimeoutExpired:
         pass
-    refused = not signal_group(proc.pid, signal.SIGKILL) or refused
+    refused = not signal_group(proc.pid, getattr(signal, "SIGKILL", 9)) or refused
     try:
         proc.wait(timeout=KILL_GRACE_S)
     except subprocess.TimeoutExpired:
@@ -173,6 +169,29 @@ def verdict(args, on: dict, rc: int, started: float) -> tuple:
     return word, f"exit {rc}, {took}", rc == 0
 
 
+def cancel_file(log: Path) -> Path:
+    return log.with_name(log.name + CANCEL_SUFFIX)
+
+
+def wait_or_cancel(proc: subprocess.Popen, log: Path, timeout_s: float) -> int:
+    """proc.wait(timeout); on native Windows also a stop request: `await --cancel LOG` writes LOG.cancel, which stands
+    for the SIGTERM a POSIX supervisor gets (TerminateProcess cannot be caught, so `kill PID` would cost the line)."""
+    if not procs.WINDOWS:
+        return proc.wait(timeout=timeout_s)
+    deadline = time.monotonic() + timeout_s
+    stop = cancel_file(log)
+    while True:
+        if stop.exists():
+            raise Interrupted(signal.SIGTERM)
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(proc.args, timeout_s)
+        try:
+            return proc.wait(timeout=min(0.5, left))
+        except subprocess.TimeoutExpired:
+            continue
+
+
 def run_wait(args, cmd: list, log: Path, on: dict) -> tuple:
     """Run the command to its end; return (WORD, detail, ok). `ok` is the command's own outcome (it exited 0 by itself:
     not a timeout, a signal, an interruption, a failed start), whatever WORD says. Writes nothing to the journal. A stop signal anywhere in
@@ -190,14 +209,14 @@ def run_wait(args, cmd: list, log: Path, on: dict) -> tuple:
             set_signals(lambda signum, frame: EARLY_SIGNALS.append(signum))
             try:
                 proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                        start_new_session=True)
+                                        **procs.detached_kwargs())
             except OSError as e:
                 return "FAILED", f"could not start: {e.strerror or e}", False
             finally:
                 set_signals(_raise_interrupted)
             if EARLY_SIGNALS:
                 raise Interrupted(EARLY_SIGNALS[0])
-            rc = proc.wait(timeout=hc.parse_duration(args.timeout).total_seconds())
+            rc = wait_or_cancel(proc, log, hc.parse_duration(args.timeout).total_seconds())
         return verdict(args, on, rc, started)
     except subprocess.TimeoutExpired:
         set_signals(signal.SIG_IGN)  # a second signal must not cut the cleanup short
@@ -291,6 +310,12 @@ def default_label(cmd: list) -> str:
 
 
 def main(argv: list) -> int:
+    if argv[:1] == ["--cancel"]:
+        if len(argv) != 2:
+            raise hc.UsageError("await --cancel LOG: the log path the supervisor printed")
+        cancel_file(Path(os.path.abspath(argv[1]))).write_text("cancel\n", encoding="utf-8")
+        print(f"await: cancel requested for {argv[1]}; the supervisor journals CANCELLED within a second")
+        return 0
     if "--" in argv:
         cut = argv.index("--")
         argv, cmd = argv[:cut], argv[cut + 1:]
@@ -370,12 +395,16 @@ def main(argv: list) -> int:
     for item in args.on:
         child += ["--on", item]
     proc = subprocess.Popen(child + ["--"] + cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, start_new_session=True, env={**os.environ, "AWAIT_NOTIFY": "1"})
-    if select.select([proc.stdout], [], [], READY_WAIT_S)[0]:
-        proc.stdout.readline()  # "ready": the supervisor's signal handlers are in place before we return its pid
-    proc.stdout.close()
+                            stderr=subprocess.DEVNULL, env={**os.environ, "AWAIT_NOTIFY": "1"}, **procs.detached_kwargs())
+    import threading  # select() on a pipe is POSIX-only: a reader thread with a timeout works everywhere
+    ready = threading.Thread(target=proc.stdout.readline, daemon=True)
+    ready.start()
+    ready.join(READY_WAIT_S)  # "ready": the supervisor's signal handlers are in place before we return its pid
+    if not ready.is_alive():
+        proc.stdout.close()
+    stop = f"await --cancel {log}" if procs.WINDOWS else f"kill {proc.pid}"
     print(f"await: started supervisor pid {proc.pid} for \"{args.label}\"; log {log}; "
-          f"one line @{args.to} lands in the journal when it ends (stop it: kill {proc.pid})")
+          f"one line @{args.to} lands in the journal when it ends (stop it: {stop})")
     return 0
 
 

@@ -135,10 +135,7 @@ def deliver(target: dict, argv_tail: list, tag: str) -> dict:
     try:
         out, err = proc.communicate(timeout=TELL_TIMEOUT_S)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
+        hc.procs.kill_group(proc.pid, hard=True)
         proc.communicate()
         return dict(target, exit=1, state="unknown",
                     output=f"tell gave no answer in {TELL_TIMEOUT_S} s and was stopped; the line may or may not be there: "

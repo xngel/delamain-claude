@@ -77,6 +77,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import hubcore as hc  # noqa: E402
+import procs  # noqa: E402
 
 POLL_S = 1.0
 DEAD_POLL_S = 10.0  # how often --journal looks for a headless agent whose process is gone without a result
@@ -350,16 +351,10 @@ def clear_armed(caller: str, stage: str, kind: str = "armed") -> None:
 
 def pid_runs_jwait(pid: int):
     """True / False, or None when the process table cannot be read (a sandbox that hides other processes)."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
+    if procs.pid_exists(pid) is False:
         return False
-    except PermissionError:
-        pass
-    try:
-        cmd = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True,
-                             timeout=10).stdout
-    except (OSError, subprocess.SubprocessError):
+    cmd = procs.cmdline(pid)
+    if cmd is None:
         return None
     return ("jwait" in cmd) if cmd.strip() else None
 
@@ -549,8 +544,9 @@ def main(argv: list) -> int:
     if has_source:
         scan()  # the baseline read comes first: the line below means "armed", what is written after it is news
     kind = "armed" if args.journal else "alarm"  # an alarm keeps the watchdog's stall wake off, never its R3 wake
-    for sig in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, _terminate)
+    for sig in procs.stop_signals():
+        if sig != signal.SIGINT:
+            signal.signal(sig, _terminate)
     write_armed(caller, stage, args.tag, deadline, kind)
     print(f"jwait [{caller}]: waiting for {', '.join(what) or 'the deadline only'} until {fmt_deadline(deadline)}", flush=True)
 
@@ -606,18 +602,15 @@ def stage_busy(stage: str) -> list:
             pid = int(meta.get("pid") or 0)
             if not pid:
                 continue
-            os.kill(pid, 0)
-            cmd = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True,
-                                 timeout=10).stdout
+            if procs.pid_exists(pid) is False:
+                continue
+            cmd = procs.cmdline(pid) or ""
             token = meta.get("process_token") or meta.get("session_id")
             if token and token in cmd:
                 out.append(f"agent {mp.parent.name}")
         except (OSError, ValueError, TypeError, subprocess.SubprocessError):
             continue
-    try:
-        ps = subprocess.run(["ps", "-ww", "-A", "-o", "command="], capture_output=True, text=True, timeout=10).stdout
-    except (OSError, subprocess.SubprocessError):
-        ps = ""
+    ps = procs.all_cmdlines()
     # a supervisor of THIS hub home's stage: its --log lies under <root>/<stage>/ (bin/await); the stage name alone
     # would also match another home's stage of the same name (a test suite running beside a live hub)
     home = re.escape(str(hc.root() / stage) + os.sep)

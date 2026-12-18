@@ -252,6 +252,7 @@ import autopilot  # noqa: E402
 import grilling  # noqa: E402
 import engines
 import hubcore as hc  # noqa: E402
+import procs  # noqa: E402
 import grill_session  # noqa: E402
 import hubhome  # noqa: E402
 import provenance  # noqa: E402
@@ -952,21 +953,18 @@ def run_hook(argv: list, timeout: int, env: dict) -> subprocess.CompletedProcess
     call ran out), takes the whole group down, TERM then KILL after 5 s: killing only the script left its probes behind,
     one blocked for days on a prod query whose own SIGTERM handler deadlocked (dbt-elt, 01.11). Raises TimeoutExpired."""
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                            env=env, start_new_session=True)
+                            env=env, **procs.detached_kwargs())
 
     def down() -> None:
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            try:
-                os.killpg(proc.pid, sig)
-            except (ProcessLookupError, PermissionError):
+        for hard in (False, True):
+            if not procs.kill_group(proc.pid, hard=hard):
                 return
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 continue
-            if sig == signal.SIGTERM:  # the script is gone; what it left in its group may not be
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(proc.pid, signal.SIGKILL)
+            if not hard:  # the script is gone; what it left in its group may not be
+                procs.kill_group(proc.pid, hard=True)
             return
 
     def on_signal(signum, _frame):
@@ -974,7 +972,7 @@ def run_hook(argv: list, timeout: int, env: dict) -> subprocess.CompletedProcess
         raise SystemExit(128 + signum)
 
     before = {}
-    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+    for s in procs.stop_signals():
         with contextlib.suppress(ValueError):  # not the main thread: no handler, the timeout still holds
             before[s] = signal.signal(s, on_signal)
     try:
@@ -2590,7 +2588,7 @@ def close_stage(a, say) -> str:
             say(f"[plan] stop agent {role} (pid {meta.get('pid')}): agent stop --stage {stage} {role}")
             continue
         try:
-            res = subprocess.run([str(hc.BIN / "agent"), "stop", "--stage", stage, role], capture_output=True,
+            res = subprocess.run(procs.python_argv(hc.BIN / "agent") + ["stop", "--stage", stage, role], capture_output=True,
                                  text=True, timeout=60, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError) as e:
             raise hc.Failure(f"stopping agent {role} failed ({e}); the stage is not closed — re-run when it is stopped") from None

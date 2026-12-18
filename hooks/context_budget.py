@@ -63,7 +63,6 @@ if __name__ == "__main__":  # fail-safe first, before anything that can fail: se
 
 import copy
 import json
-import fcntl
 import hashlib
 import os
 import re
@@ -734,9 +733,7 @@ def prune_state(hc, state_dir):
             if any(p.exists() and p.stat().st_mtime >= cutoff for p in (lock_path, record)):
                 continue
             with open(lock_path, "a") as mutex:
-                try:
-                    fcntl.flock(mutex, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
+                if not _procs().lock_fh(mutex, blocking=False):
                     continue
                 if record.exists():
                     state = json.loads(record.read_text(encoding="utf-8"))
@@ -747,6 +744,16 @@ def prune_state(hc, state_dir):
                 lock_path.unlink()
         except (OSError, ValueError):
             continue
+
+
+def _procs():
+    """bin/procs.py (portable file locks), found beside this hook whatever `hc` the caller passed."""
+    import sys as _sys
+    bin_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bin")
+    if bin_dir not in _sys.path:
+        _sys.path.insert(0, bin_dir)
+    import procs
+    return procs
 
 
 @contextmanager
@@ -761,11 +768,11 @@ def budget_mutex(hc, state_dir, key):
                 marker.touch()
             candidate = open(state_dir / f"{key}.lock", "a")
             try:
-                fcntl.flock(candidate, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                os.utime(candidate.name, None)
-                mutex = candidate
-            except BlockingIOError:
-                candidate.close()
+                if _procs().lock_fh(candidate, blocking=False):
+                    os.utime(candidate.name, None)
+                    mutex = candidate
+                else:
+                    candidate.close()
             except BaseException:
                 candidate.close()
                 raise
@@ -777,7 +784,7 @@ def budget_mutex(hc, state_dir, key):
     try:
         yield
     finally:
-        fcntl.flock(mutex, fcntl.LOCK_UN)
+        _procs().unlock_fh(mutex)
         mutex.close()
 
 

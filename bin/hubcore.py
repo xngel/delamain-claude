@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
-import fcntl
 import glob
 import json
 import os
@@ -29,6 +28,9 @@ import tempfile
 import threading
 from pathlib import Path
 from typing import NamedTuple, Optional
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import procs  # noqa: E402
 
 BIN = Path(os.path.dirname(os.path.realpath(__file__)))
 DEFAULT_STAGE = "default"
@@ -1878,11 +1880,11 @@ class Flock:
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.fh = open(self.path, "a")
-        fcntl.flock(self.fh, fcntl.LOCK_EX)
+        procs.lock_fh(self.fh)
         return self
 
     def __exit__(self, *exc):
-        fcntl.flock(self.fh, fcntl.LOCK_UN)
+        procs.unlock_fh(self.fh)
         self.fh.close()
 
 

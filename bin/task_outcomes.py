@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import datetime as dt
-import fcntl
 import hashlib
 import json
 import math
@@ -149,7 +148,8 @@ def append(stage_dir, ev):
     file = path(stage_dir, ev["task_id"])
     file.parent.mkdir(parents=True, exist_ok=True)
     with file.with_suffix(".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        import procs
+        procs.lock_fh(lock)  # released when the file closes
         events, torn = read(file, strict=True)
         for old in events:
             if old["event_id"] == ev["event_id"]:

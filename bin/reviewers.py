@@ -392,9 +392,7 @@ def run_check(command: str, timeout: float, env: Optional[dict] = None) -> tuple
         try:
             code = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
+            if not hc.procs.kill_group(proc.pid, hard=True):
                 proc.kill()
             proc.wait()
             code = None

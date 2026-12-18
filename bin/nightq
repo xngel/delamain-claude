@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import fcntl
 import json
 import os
 import re
@@ -36,6 +35,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import hubcore as hc  # noqa: E402
+import procs  # noqa: E402
 
 ROOT = hc.root()
 QUEUE = "night-queue.md"
@@ -154,7 +154,7 @@ def cmd_log(args) -> int:
     line = f"- {hc.now():%Y-%m-%d %H:%M} — {' '.join(args.text.split())}\n"
     fd = os.open(d / ".night-log.lock", os.O_RDWR | os.O_CREAT, 0o644)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        procs.lock_fh(fd)
         path = d / LOG
         new = not path.exists()
         with open(path, "a", encoding="utf-8") as f:
@@ -162,7 +162,7 @@ def cmd_log(args) -> int:
                 f.write(f"# Night log — {args.stage}\n\nWritten by the night-nudge task and the coordinator; one line per event.\n\n")
             f.write(line)
     finally:
-        fcntl.flock(fd, fcntl.LOCK_UN)
+        procs.unlock_fh(fd)
         os.close(fd)
     print(line.rstrip())
     return 0

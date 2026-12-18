@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Native Windows core (no WSL) for spawn, stop and wait.** `agent spawn | status | send | stop`, the unread-message
+  replay, `jwait`, `await`, `ask`, the lock board and `agent-top --once` run on native Windows Python. A new
+  `bin/procs.py` holds the platform calls (file locks, liveness, command lines, detaching, process-tree stop);
+  POSIX behaviour is unchanged. On Windows a detached run is a `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW` process
+  (it leaves the caller's job object when allowed), `bin/agent_run.py` replaces the `/bin/sh` run wrappers, and a stop
+  ends the whole process tree (`taskkill /T /F`; Windows has no catchable SIGTERM for a detached process).
+  `await --cancel LOG` stands for the `kill PID` of a POSIX supervisor and still journals `CANCELLED`.
+  **Safety:** on Windows `os.kill(pid, 0)` terminates the process instead of probing it; every tool that imports
+  `hubcore` now gets a probe in its place, so a liveness check can no longer kill an agent or the hub's own session.
+  The interactive `agent-top` screen needs `windows-curses`; `--once` does not. `tests/windows_native_smoke.py`
+  checks it all against a stand-in CLI. Not yet verified or ported on Windows: the Claude Code
+  hooks (`hooks/*.py`), the watchdog's scheduler (launchd/cron) and its `ps` start-time checks, `desktop_idle`,
+  `session_effort`, and the agy engine.
+
 - **Gemini bench published.** [docs/benchmarks/2026-12-gemini](docs/benchmarks/2026-12-gemini/README.md) holds the
   December 2026 worker trial (score, excess and weighted score per model) and reviewer bench behind the Gemini guidance.
 

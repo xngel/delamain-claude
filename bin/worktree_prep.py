@@ -207,11 +207,10 @@ def run_prepare(wt: Path, log: Path, env: dict, timeout_s: int) -> None:
         try:
             code = proc.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
-            for sig, grace in ((signal.SIGTERM, 5), (signal.SIGKILL, 5)):
-                try:
-                    os.killpg(proc.pid, sig)
-                except ProcessLookupError:
+            for hard, grace in ((False, 5), (True, 5)):
+                if hc.procs.pid_exists(proc.pid) is False:
                     break
+                hc.procs.kill_group(proc.pid, hard=hard)
                 try:
                     proc.wait(timeout=grace)
                     break

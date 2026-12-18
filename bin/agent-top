@@ -69,7 +69,10 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import curses
+try:
+    import curses
+except ImportError:  # native Windows Python ships without _curses: --once still works; the screen needs windows-curses
+    curses = None
 import datetime as dt
 import html
 import importlib.machinery
@@ -2539,19 +2542,19 @@ class App:
     def _run_action(self, act: dict):
         if act["kind"] == "close":
             name, env = self._stage_target(act["name"], act["home"])
-            argv = [os.environ.get("AGENT_TOP_HUB_BIN") or str(BIN / "hub"), "close", "--stage", name,
+            argv = hc.procs.python_argv(os.environ.get("AGENT_TOP_HUB_BIN") or BIN / "hub") + ["close", "--stage", name,
                     "--why", "closed from agent-top"]
             self.busy = f"hub close {act['stage']}…"
             threading.Thread(target=self._action_thread, args=(argv, env, act["stage"], "close"), daemon=True).start()
             return
         a = act["a"]
-        agent_bin = os.environ.get("AGENT_TOP_AGENT_BIN") or str(BIN / "agent")
+        agent_bin = hc.procs.python_argv(os.environ.get("AGENT_TOP_AGENT_BIN") or BIN / "agent")
         name, env = self._stage_target(a.get("stage_name") or a["stage"], a.get("home"))
         if act["kind"] == "send":
-            argv = [agent_bin, "send", a["role"], "--stage", name, "--", act["text"]]
+            argv = agent_bin + ["send", a["role"], "--stage", name, "--", act["text"]]
             self.busy = f"agent send {a['role']}…"
         else:
-            argv = [agent_bin, "stop", a["role"], "--stage", name]
+            argv = agent_bin + ["stop", a["role"], "--stage", name]
             self.busy = f"agent stop {a['role']}…"
         with hc.in_home(a["home"]) if a.get("home") else contextlib.nullcontext():
             owned = hc.caller_tag(name)
@@ -2697,6 +2700,10 @@ def run_ui(cfg) -> int:
             if app.on_key(ch):
                 return 0
 
+    if curses is None:
+        print("agent-top: the interactive screen needs curses (native Windows: `python -m pip install windows-curses`); "
+              "`agent-top --once` works without it", file=sys.stderr)
+        return 1
     return curses.wrapper(loop)
 
 

@@ -127,7 +127,6 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager, nullcontext
-import fcntl
 import json
 import os
 import re
@@ -141,6 +140,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import hubcore as hc  # noqa: E402
+import procs  # noqa: E402
 import agy_worker
 import engines  # noqa: E402
 import model_catalog  # noqa: E402
@@ -469,16 +469,14 @@ class AgentLock:
 
     def __enter__(self):
         self.fh = open(self.path, "a")
-        try:
-            fcntl.flock(self.fh, fcntl.LOCK_EX | (0 if self.blocking else fcntl.LOCK_NB))
-            self.held = True
-        except BlockingIOError:
+        self.held = procs.lock_fh(self.fh, self.blocking)
+        if not self.held:
             self.fh.close()
         return self
 
     def __exit__(self, *exc):
         if self.held:
-            fcntl.flock(self.fh, fcntl.LOCK_UN)
+            procs.unlock_fh(self.fh)
             self.fh.close()
 
 
@@ -505,15 +503,10 @@ def alive(meta: dict) -> bool:
     pid = meta.get("pid")
     if not pid:
         return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
+    if procs.pid_exists(pid) is False:
         return False
-    except PermissionError:
-        pass
-    try:
-        cmd = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
-    except OSError:
+    cmd = procs.cmdline(pid)
+    if cmd is None:
         return True
     return (meta.get("process_token") or meta["session_id"]) in cmd  # guards against a reused pid
 
@@ -665,10 +658,7 @@ def wait_for_init(proc, log: Path, offset: int, session_id: str, stderr: Path, t
     if code is None and exit_file and exit_file.exists():
         code = int(exit_file.read_text().strip())
     if proc.poll() is None:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        procs.kill_group(proc.pid, hard=True)
     tail = stderr.read_text(encoding="utf-8", errors="replace")[-600:].strip() if stderr.exists() else ""
     why = f"exited with code {code}" if code is not None else f"sent no init event in {timeout_s} s, killed"
     raise hc.Failure(f"{engine} {why}; stderr: {tail or '—'}")
@@ -817,7 +807,11 @@ def launch_process(meta: dict, prompt: str, resume: bool, agy_run=None, *, dispa
     stderr_offset = stderr_log.stat().st_size if stderr_log.exists() else 0
     note = 'marker=$1; python=$2; shift 2; "$@"; c=$?; printf "%s\n" "$c" > "$AGENT_EXIT_CODE_FILE.tmp"; mv "$AGENT_EXIT_CODE_FILE.tmp" "$AGENT_EXIT_CODE_FILE"; "$python" "$0" exit-note "$AGENT_ROLE" --stage "$HUB_STAGE" --code "$c" >/dev/null; exit $c'
     token = meta.get("process_token") or meta["session_id"]
-    argv = ["/bin/sh", "-c", note, str(Path(__file__).resolve()), token, sys.executable] + argv
+    if procs.WINDOWS:  # no /bin/sh: the same wrapper in Python, the token again on its command line
+        argv = [sys.executable, str(Path(__file__).resolve().parent / "agent_run.py"), "run",
+                str(Path(__file__).resolve()), token, sys.executable, "--"] + argv
+    else:
+        argv = ["/bin/sh", "-c", note, str(Path(__file__).resolve()), token, sys.executable] + argv
     env = child_env(meta["stage"], meta["tag"])
     env.update({"AGENT_ROLE": meta["role"], "AGENT_SESSION_ID": meta["session_id"], "AGENT_HUB_ENGINE": engine,
                 "AGENT_LOG_OFFSET": str(offset)})
@@ -868,7 +862,7 @@ def launch_process(meta: dict, prompt: str, resume: bool, agy_run=None, *, dispa
                     save_meta(meta["stage"], meta["role"], meta)
                 try:
                     proc = subprocess.Popen(argv, cwd=meta["cwd"], stdin=inp, stdout=out, stderr=err,
-                                            env=env, start_new_session=True, close_fds=True)
+                                            env=env, close_fds=True, **procs.detached_kwargs())
                 except OSError:
                     # The launch failed before a child was created.
                     if previous_run.pop("quota_attempt", None):
@@ -1365,15 +1359,10 @@ def process_gone(meta: dict) -> bool:
     pid = meta.get("pid")
     if not isinstance(pid, int) or not pid:
         return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
+    if procs.pid_exists(pid) is False:
         return True
-    except PermissionError:
-        pass
-    try:
-        cmd = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
-    except OSError:
+    cmd = procs.cmdline(pid)
+    if cmd is None:
         return False
     return bool(cmd.strip()) and (meta.get("process_token") or meta["session_id"]) not in cmd
 
@@ -1820,23 +1809,17 @@ def kill_run(stage: str, meta: dict) -> str:
             claim_exit(stage, meta)  # a stop is a known end: no observer reports it as "killed"
         except OSError:
             pass
-        try:
-            os.killpg(pgid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+        procs.kill_group(pgid)
         for _ in range(20):
             if not alive(meta):
                 break
             time.sleep(0.5)
         if alive(meta):
-            try:
-                os.killpg(pgid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            procs.kill_group(pgid, hard=True)
             time.sleep(0.5)
-            how = "SIGKILL"
+            how = "SIGKILL" if not procs.WINDOWS else "process tree terminated"
         else:
-            how = "SIGTERM"
+            how = "SIGTERM" if not procs.WINDOWS else "process tree terminated"
         if alive(meta):
             raise hc.Failure(f"pid {pgid} is alive after SIGKILL")
     return how
@@ -1929,9 +1912,14 @@ def hand_over_unread(stage: str, role: str) -> None:
     env.update({"HUB_TAG": "inbox", REPLAY_ENV: "1", "AGENT_HUB_REPLAY_RUN": run.get("id", "")})  # the resume line is the plugin's, not the agent's own
     wait = 'i=0; while kill -0 "$1" 2>/dev/null && [ $i -lt 300 ]; do sleep 0.2; i=$((i+1)); done; shift; exec "$@"'
     with open(Path(meta["dir"]) / "stderr.log", "ab") as err:
-        subprocess.Popen(["/bin/sh", "-c", wait, "sh", str(os.getppid()), sys.executable, str(Path(__file__).resolve()),
-                          "send", "--stage", stage, "--", role], stdin=subprocess.DEVNULL, stdout=err, stderr=err,
-                         env=env, start_new_session=True, close_fds=True)
+        replay = [sys.executable, str(Path(__file__).resolve()), "send", "--stage", stage, "--", role]
+        if procs.WINDOWS:
+            waiter = [sys.executable, str(Path(__file__).resolve().parent / "agent_run.py"), "after",
+                      str(os.getppid()), "--"] + replay
+        else:
+            waiter = ["/bin/sh", "-c", wait, "sh", str(os.getppid())] + replay
+        subprocess.Popen(waiter, stdin=subprocess.DEVNULL, stdout=err, stderr=err,
+                         env=env, close_fds=True, **procs.detached_kwargs())
 
 
 def run_started(meta: dict) -> bool:

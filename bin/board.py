@@ -21,7 +21,7 @@ Python 3.10+ stdlib only: the PreToolUse hook imports this module and must stay 
 from __future__ import annotations
 
 import datetime as dt
-import fcntl
+import procs
 import json
 import os
 import re
@@ -165,11 +165,11 @@ class Locked:
     def __enter__(self):
         BOARD.parent.mkdir(parents=True, exist_ok=True)
         self.fh = open(BOARD.parent / ".board.lock", "w")
-        fcntl.flock(self.fh, fcntl.LOCK_EX)
+        procs.lock_fh(self.fh)
         return self
 
     def __exit__(self, *exc):
-        fcntl.flock(self.fh, fcntl.LOCK_UN)
+        procs.unlock_fh(self.fh)
         self.fh.close()
 
 

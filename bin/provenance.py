@@ -126,10 +126,10 @@ def run_records(stage: Optional[str] = None) -> list:
 
 def _alive(meta: dict) -> bool:
     try:
-        os.kill(int(meta.get("pid") or 0), 0)
-        return bool(meta.get("pid"))
-    except (OSError, ValueError, TypeError):
+        pid = int(meta.get("pid") or 0)
+    except (ValueError, TypeError):
         return False
+    return bool(pid) and hc.procs.pid_exists(pid) is not False
 
 
 def _runs(meta: dict) -> list:

@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 import codex_rollouts
+import procs
 import topcache
 
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -96,6 +97,8 @@ def process_table():
 
 def process_table_start():
     """Starts `ps` and returns at once, so a caller can read files while it runs (process_table_finish)."""
+    if procs.WINDOWS:
+        return "windows"  # read at finish time from the Windows API; there is no `ps`
     try:
         return subprocess.Popen(["ps", "-ww", "-axo", "pid=,command="], stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, text=True)
@@ -107,6 +110,8 @@ def process_table_finish(proc):
     """The table of a `ps` started by process_table_start, or None when it failed or took over 10 s."""
     if proc is None:
         return None
+    if proc == "windows":
+        return procs.process_table()
     try:
         out, _ = proc.communicate(timeout=10)
     except subprocess.TimeoutExpired:
@@ -128,13 +133,7 @@ def is_alive(meta: dict, table) -> bool:
     if not isinstance(pid, int) or not pid:
         return False
     if table is None:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            pass
-        return True
+        return procs.pid_exists(pid) is not False
     return bool(sid) and sid in table.get(pid, "")   # a reused pid runs another command line
 
 
@@ -155,13 +154,8 @@ def live_sessions(table):
             # caught here (an interactive session's command line holds no session id, only the binary)
             if "claude" not in table.get(pid, ""):
                 continue
-        else:
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                continue
-            except PermissionError:
-                pass
+        elif procs.pid_exists(pid) is False:
+            continue
         out[str(rec["sessionId"])] = pid
     return out
 
