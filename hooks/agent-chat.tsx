@@ -48,6 +48,7 @@ type Chat = {
 
 const CHAT_PREFIX = 'delamain-chat-'
 export const CENTER = 'delamain-center'
+const LIST_MIN_COLS = 24
 const TICK_MS = 2000
 const IDLE_EVERY = 5 // ticks between polls of a finished agent's chat
 const STOP_ARM_MS = 10_000
@@ -59,6 +60,8 @@ let timer: Timer | null = null
 let centerOpen = false
 let centerPick: string | null = null
 let centerTab: 'dashboard' | 'chat' = 'dashboard' // what the control center's right side shows
+let lastCenterCols = 160 // the center pane's width in cells, as last drawn
+let centerOffset = 0 // the row the center pane's window shows first: the list is held there, in view
 let listTop = 0 // the first agent the control center's list shows (it pages: a surface other than the terminal scrolls the whole tree)
 let bandHidden: string | null = null // the live set the person hid the band for
 let deps: ChatDeps | null = null
@@ -355,7 +358,7 @@ export function chatBody($: Api, els: Els, c: Chat, isRich: boolean): unknown[] 
  * age; what it does now or said last), paged with `↑` / `↓` (only the terminal scrolls a Box inside the tree, so the
  * list shows what fits and keeps the picked agent in view).
  */
-function centerList($: Api, els: Els, s: Snapshot | null, rows: number): unknown {
+function centerList($: Api, els: Els, s: Snapshot | null, rows: number, offset: number): unknown {
   const agents = s?.agents ?? []
   const size = Math.max(4, Math.floor((rows - 5) / 2.6))
   listTop = Math.min(Math.max(0, listTop), Math.max(0, agents.length - size))
@@ -373,7 +376,8 @@ function centerList($: Api, els: Els, s: Snapshot | null, rows: number): unknown
           T(els, `${a.stage_name ?? a.stage} · ${fmtAge(a.age_s)}`, { dimColor: true, size: 'caption', wrap: 'truncate-end' })),
         T(els, nowText(a), { key: `${key}:now`, dimColor: !a.alive, color: a.alive ? 'green' : undefined, size: 'caption', wrap: 'truncate-end' })))
   })
-  return el(els, 'Box', { key: 'list', flexDirection: 'column', width: '17%', minWidth: 24, gap: 'xs', flexShrink: 0 },
+  return el(els, 'Box', { key: 'list', flexDirection: 'column', width: '17%', minWidth: LIST_MIN_COLS, gap: 'xs', flexShrink: 0 },
+    offset > 0 ? el(els, 'Box', { key: 'list:hold', height: offset, flexShrink: 0 }) : null,
     T(els, s ? `● ${s.counts.live} ✓ ${s.counts.done} ✗ ${s.counts.error + s.counts.dead} · ${agents.length} agents` : 'loading…', { key: 'sum', bold: true, wrap: 'truncate-end' }),
     listTop > 0 ? el(els, 'Button', { key: 'list:up', label: `↑ ${listTop} more`, plain: true, dimColor: true, onPress: () => { listTop = Math.max(0, listTop - size); $.ui.invalidate('ui.render') } }) : null,
     ...(cards.length ? cards : [T(els, 'no agents in these stages', { key: 'none', dimColor: true })]),
@@ -396,7 +400,10 @@ function panel(els: Els, key: string, title: string, sub: string, ...body: unkno
 }
 
 function chart(els: Els, key: string, source: string, alt: string): unknown {
-  return el(els, 'Svg', { key, source, alt })
+  // The markup's own height, given: without it a redrawn chart is 0 tall while it loads, the pane's tree shrinks and
+  // the window, scrolled to the end, is pulled back toward the top.
+  const h = /<svg[^>]*\bheight="(\d+(?:\.\d+)?)"/.exec(source)
+  return el(els, 'Svg', { key, source, alt, ...(h ? { height: Math.round(Number(h[1])) } : {}) })
 }
 
 /**
@@ -489,7 +496,7 @@ function drawDashboard($: Api, els: Els, s: Snapshot, isDesktop: boolean): unkno
  * The control center: the agent list on the left, as tall as the window; on the right a tab row, then the dashboard
  * or the chat of the agent picked (a pick opens its chat). Nothing needs scrolling up to reach the chat.
  */
-function drawCenter($: Api, els: Els, s: Snapshot | null, isRich: boolean, isDesktop: boolean, rows: number): unknown {
+function drawCenter($: Api, els: Els, s: Snapshot | null, isRich: boolean, isDesktop: boolean, rows: number, offset = 0): unknown {
   const a = centerPick ? s?.agents.find(x => agentKey(x) === centerPick) ?? null : null
   const tab = centerTab === 'chat' && a ? 'chat' : 'dashboard'
   const setTab = (t: 'dashboard' | 'chat'): void => {
@@ -503,7 +510,7 @@ function drawCenter($: Api, els: Els, s: Snapshot | null, isRich: boolean, isDes
     ? chatBody($, els, chatOf(a), isRich)
     : [s ? drawDashboard($, els, s, isDesktop) : T(els, 'loading the agents…', { key: 'hint', dimColor: true })]
   return el(els, 'Box', { key: 'center', flexDirection: 'row', gap: 'md' },
-    centerList($, els, s, rows),
+    centerList($, els, s, rows, offset),
     el(els, 'Box', { key: 'right', flexDirection: 'column', flexGrow: 1, flexShrink: 1, gap: 'sm' }, tabs, ...body))
 }
 
@@ -521,7 +528,9 @@ export function registerChat(on: On, d: ChatDeps): void {
     const els = $.ui.resolve(e) as unknown as Els
     if (e.requestId === CENTER) {
       try {
-        return drawCenter($, els, d.snapshot(), isRich, e.surface === 'desktop', Math.max(12, e.props.scroll?.bodyRows ?? e.viewport?.rows ?? 40)) as never
+        centerOffset = e.props.scroll?.offset ?? 0
+        lastCenterCols = e.props.bodyColumns ?? lastCenterCols
+        return drawCenter($, els, d.snapshot(), isRich, e.surface === 'desktop', Math.max(12, e.props.scroll?.bodyRows ?? e.viewport?.rows ?? 40), centerOffset) as never
       } catch (err) {
         return T(els, `control center: ${err instanceof Error ? err.message : String(err)}`, { color: 'red', wrap: 'wrap' }) as never
       }
@@ -539,6 +548,19 @@ export function registerChat(on: On, d: ChatDeps): void {
   })
 
   // the band: live agents, each a press away from its chat
+  // The center scrolls in two parts. The wheel over the agent list pages the list alone and the window stays; anywhere
+  // else the window moves as usual, and the list is drawn from the row the window then shows, so it stays in view.
+  on('ui.scroll', { requestId: CENTER }, async ($, e, next) => {
+    const p = e.pointer
+    const listCols = Math.max(LIST_MIN_COLS, Math.floor(lastCenterCols * 0.17))
+    if (e.origin.kind === 'person' && p && p.column >= 0 && p.column < listCols && e.by !== 0) {
+      listTop = Math.max(0, listTop + Math.sign(e.by) * Math.max(1, Math.round(Math.abs(e.by) / 2)))
+      $.ui.invalidate('ui.render')
+      return {}
+    }
+    return next(e)
+  })
+
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const live = (d.snapshot()?.agents ?? []).filter(a => a.alive)
     const ids = live.map(agentKey).sort().join('|')

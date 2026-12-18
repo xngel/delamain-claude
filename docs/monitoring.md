@@ -77,7 +77,8 @@ Desktop Code tab:
   opens its chat, `⤢` opens the control center, `hide` hides the band until the set of working agents changes.
 - **`/agent-top --full`, or the `full` button left of the `agents` counts in the prompt footer, opens the control center** over the whole window (the Code tab's expanded view; the terminal's
   full seat). On the left, a narrow list of every agent, as tall as the window (two lines each: state, role, age; what
-  it does now), paged with `↑` / `↓`; on the right, two tabs. **Dashboard**: tiles (working and quiet, done with the success rate, failed,
+  it does now), paged with `↑` / `↓` or the wheel over it, and held in view while the right side scrolls; on the right,
+  two tabs. **Dashboard**: tiles (working and quiet, done with the success rate, failed,
   spend, turns, context in use, owner questions, locks, stages and idle ones, the median run, whether the plan window
   lasts to its reset at the current pace, resumes, the last 24 h of spend, the Claude 5 h window);
   **Needs attention** (overdue questions, a plan window ahead of its pace, quiet agents, the latest failures with their
