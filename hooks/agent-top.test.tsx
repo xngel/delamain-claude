@@ -1,6 +1,6 @@
 // Tests of the agent-top mod (run: `claude plugin test hooks`, a Claude Code with mods). `process.run` is stubbed with
 // fixture JSON of `agent-top --json`; nothing reads real agents. Each test loads the module afresh.
-import { pageStep, rowsOf } from './agent-chat'
+import { filterAgents, pageStep, rowsOf } from './agent-chat'
 import { activitySvg, attention, barsSvg, costHourSvg, donutSvg, failureCauses, limitEta, limitsSvg, modelsSvg, progressSvg, resumeRows, stageLabel, tiles, timelineSvg, toolRows } from './agent-dashboard'
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, TestBody } from 'claude-code/testing'
@@ -2320,8 +2320,10 @@ test('the control center: the list a paged column of the window height, the dash
   expect(d).toContain('"key":"center","flexDirection":"row","gap":"md","paddingTop":1,"paddingLeft":2.5,"paddingRight":1,"minHeight":30') // 20 px from the top and left edges
   expect(d).toContain('"key":"list:body","position":"absolute","top":0')
   expect((d.match(/"key":"pick:/g) ?? []).length).toBe(100) // a chunk of the list
-  expect(d).toContain('100 of 130 · scroll down for the next 30')
-  expect(d).toContain('top · ▼ for more')
+  expect(d).toContain('100 of 130 · ▼ for the next 30')
+  expect(d).toContain('"key":"list:up"')
+  expect(d.indexOf('"key":"list:up"')).toBeLessThan(d.indexOf('"key":"list:body"')) // ▲ above the list
+  expect(d.indexOf('"key":"list:down"')).toBeGreaterThan(d.indexOf('"key":"list:body"')) // ▼ under it
   // the dashboard beside it: as long as it is, in the flow, for the pane's own scrolling
   expect(d).toContain('"key":"right","flexDirection":"column","flexGrow":1')
   expect(d).not.toContain('right:body')
@@ -2376,4 +2378,47 @@ test('the charts keep their height through a redraw', async ($, on) => {
   expect(svgs.length).toBeGreaterThan(0)
   expect(svgs.every(x => typeof x.props.height === 'number' && x.props.height > 0)).toBe(true)
   await top.unmount()
+})
+
+test('the list filter: by state, stage and a text in the role, task or last line', () => {
+  const xs = [
+    agent({ role: 'w1', dir_name: 'w1' }),
+    agent({ role: 'w2', dir_name: 'w2', state: 'done', alive: false, pid: null, action: null, last_text: 'all green' }),
+    agent({ role: 'w3', dir_name: 'w3', state: 'dead', alive: false, pid: null, action: null }),
+    agent({ role: 'r1', dir_name: 'r1', stage: 'stage-b', state: 'error', alive: false, pid: null, action: null, last_text: 'Not logged in' }),
+  ].map(a => parseSnapshot(snapshot([a]), 0).agents[0]!)
+  const f = { state: 'all' as const, stage: '', text: '' }
+  expect(filterAgents(xs, f).length).toBe(4)
+  expect(filterAgents(xs, { ...f, state: 'live' }).map(a => a.role)).toEqual(['w1'])
+  expect(filterAgents(xs, { ...f, state: 'failed' }).map(a => a.role)).toEqual(['w3', 'r1'])
+  expect(filterAgents(xs, { ...f, stage: 'stage-b' }).map(a => a.role)).toEqual(['r1'])
+  expect(filterAgents(xs, { ...f, text: 'LOGGED' }).map(a => a.role)).toEqual(['r1'])
+  expect(filterAgents(xs, { ...f, state: 'done', text: 'w' }).map(a => a.role)).toEqual(['w2'])
+})
+
+test('the list filter opens from its head and narrows the list', async ($, on) => {
+  mock.clock(on)
+  const many = [agent({ role: 'w1', dir_name: 'w1' }), agent({ role: 'w2', dir_name: 'w2', state: 'done', alive: false, pid: null, action: null })]
+  on('command.register', REGISTERED)
+  on('session.surfaces', () => ({ value: ['desktop'] }))
+  on('session.info', () => ({ value: { platform: 'macos' } }) as never)
+  on('ui.panes', () => ({ value: [] }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.scroll', () => ({}))
+  on('ui.toast', DONE_VOID)
+  on('ui.status', DONE_VOID)
+  on('process.run', ($, e) => ran(e.argv.includes('chat') ? CHAT_JSON(true) : snapshot(many)))
+  await run($, '--full', 'agent-top')
+  const pane = await $.ui.mount({ ...PANE, requestId: 'delamain-center', props: { ...PANE.props, placement: 'full', bodyColumns: 160, scroll: { offset: 0, bodyRows: 30 } }, surface: 'desktop' })
+  expect(await pane.find({ key: 'filter:state:done' })).toBeUndefined()
+  await pane.press({ key: 'filter:toggle' })
+  await pane.press({ key: 'filter:state:done' })
+  let d = JSON.stringify(await pane.drawn())
+  expect(d).toContain('1 of 2 agents')
+  expect(d).toContain('"key":"pick:stage-a/w2"')
+  expect(d).not.toContain('"key":"pick:stage-a/w1"')
+  await pane.press({ key: 'filter:clear' })
+  d = JSON.stringify(await pane.drawn())
+  expect(d).toContain('"key":"pick:stage-a/w1"')
+  await pane.unmount()
 })

@@ -88,6 +88,23 @@ function memo<T>(name: string, deps: unknown[], make: () => T): T {
 }
 const ROW_PX = 16 // a row on the desktop, in CSS pixels, on the short side: a chart's estimate errs long
 const COL_PX = 8
+export type ListFilter = { state: 'all' | 'live' | 'done' | 'failed' | 'other'; stage: string; text: string }
+let listFilter: ListFilter = { state: 'all', stage: '', text: '' }
+let filterOpen = false
+
+/** The agents the list shows under `f`: by state, by stage, and by a text in the role, task or last line. */
+export function filterAgents(agents: readonly Agent[], f: ListFilter): Agent[] {
+  const text = f.text.trim().toLowerCase()
+  return agents.filter(a => {
+    const st = a.alive ? 'live' : a.state === 'done' ? 'done' : a.state === 'error' || a.state === 'dead' ? 'failed' : 'other'
+    if (f.state !== 'all' && st !== f.state) return false
+    if (f.stage && a.stage !== f.stage) return false
+    if (text && ![a.role, a.stage_name ?? a.stage, taskText(a), nowText(a)].some(x => x.toLowerCase().includes(text))) return false
+    return true
+  })
+}
+const isFiltered = (f: ListFilter): boolean => f.state !== 'all' || f.stage !== '' || f.text.trim() !== ''
+
 let listLimit = LIST_CHUNK // how many agents the center's list draws; scrolling to the end adds the next chunk
 let bandHidden: string | null = null // the live set the person hid the band for
 let deps: ChatDeps | null = null
@@ -471,7 +488,7 @@ export function chatBody($: Api, els: Els, c: Chat, isRich: boolean): unknown[] 
  * said last). It draws the first LIST_CHUNK agents; the window reaching the page's end adds the next chunk.
  */
 function centerList($: Api, els: Els, s: Snapshot | null): unknown[] {
-  const agents = s?.agents ?? []
+  const agents = filterAgents(s?.agents ?? [], listFilter)
   const shown = agents.slice(0, listLimit)
   const rest = agents.length - shown.length
   const cards = shown.map(a => {
@@ -488,7 +505,7 @@ function centerList($: Api, els: Els, s: Snapshot | null): unknown[] {
   })
   return [
     ...(cards.length ? cards : [T(els, s ? 'no agents in these stages' : 'loading…', { key: 'none', dimColor: true })]),
-    rest > 0 ? T(els, `${shown.length} of ${agents.length} · scroll down for the next ${Math.min(LIST_CHUNK, rest)}`, { key: 'list:more', dimColor: true, size: 'caption' }) : null,
+    rest > 0 ? T(els, `${shown.length} of ${agents.length} · ▼ for the next ${Math.min(LIST_CHUNK, rest)}`, { key: 'list:more', dimColor: true, size: 'caption' }) : null,
   ]
 }
 
@@ -608,11 +625,12 @@ function drawDashboard($: Api, els: Els, s: Snapshot, isDesktop: boolean): unkno
 /**
  * One scrolling column of the control center: a fixed head, then a clipped view of `body` from row `off`.
  */
-function column(els: Els, key: string, props: Record<string, unknown>, head: unknown, body: unknown[], off: number): unknown {
+function column(els: Els, key: string, props: Record<string, unknown>, head: unknown, body: unknown[], off: number, foot: unknown = null): unknown {
   return el(els, 'Box', { key, flexDirection: 'column', height: centerRows - 1, overflow: 'hidden', gap: 'sm', ...props },
     head,
     el(els, 'Box', { key: `${key}:view`, flexGrow: 1, flexShrink: 1, position: 'relative', overflow: 'hidden' },
-      el(els, 'Box', { key: `${key}:body`, position: 'absolute', top: -off, left: 0, right: 0, flexDirection: 'column', gap: key === 'list' ? 'xs' : 'sm' }, ...body)))
+      el(els, 'Box', { key: `${key}:body`, position: 'absolute', top: -off, left: 0, right: 0, flexDirection: 'column', gap: key === 'list' ? 'xs' : 'sm' }, ...body)),
+    foot)
 }
 
 /**
@@ -634,7 +652,7 @@ function drawCenter($: Api, els: Els, s: Snapshot | null, isRich: boolean, isDes
   const body = tab === 'chat' && a
     ? chatBody($, els, chatOf(a), isRich)
     : [s ? memo('dash', [s, isDesktop], () => drawDashboard($, els, s, isDesktop)) : T(els, 'loading the agents…', { key: 'hint', dimColor: true })]
-  const list = memo('list', [s, centerPick, listLimit], () => centerList($, els, s))
+  const list = memo('list', [s, centerPick, listLimit, listFilter], () => centerList($, els, s))
   const listCols = listColsOf(centerCols)
   // the view under each head: the pane less the head (and the gap under it)
   listMax = Math.max(0, Math.ceil(memo('listRows', [list, listCols], () => rowsOf(list, listCols)) * 1.1) - (centerRows - 3))
@@ -645,17 +663,37 @@ function drawCenter($: Api, els: Els, s: Snapshot | null, isRich: boolean, isDes
     listLimit = st.listLimit
     $.ui.invalidate('ui.render')
   }
-  const pager = (side: 'list', off: number, max: number): unknown =>
-    max
-      ? el(els, 'Box', { key: `${side}:pager`, gap: 'xs', alignItems: 'center' },
-          el(els, 'Button', { key: `${side}:up`, label: '▲', variant: 'secondary', dimColor: off <= 0, onPress: () => page(-1) }),
-          el(els, 'Button', { key: `${side}:down`, label: '▼', variant: 'secondary', dimColor: off >= max, onPress: () => page(1) }),
-          T(els, where(off, max), { key: `${side}:pos`, dimColor: true, size: 'caption' }))
-      : null
-  const where = (off: number, max: number): string => (max ? (off <= 0 ? 'top · ▼ for more' : off >= max ? 'end' : `${Math.round((100 * off) / max)}%`) : '')
-  const head = el(els, 'Box', { key: 'list:head', flexDirection: 'column', flexShrink: 0 },
-    T(els, s ? `● ${s.counts.live} ✓ ${s.counts.done} ✗ ${s.counts.error + s.counts.dead} · ${s.agents.length} agents` : 'loading…', { key: 'sum', bold: true, wrap: 'truncate-end' }),
-    pager('list', listOff, listMax))
+  const where = (off: number, max: number): string => (max ? (off <= 0 ? 'top' : off >= max ? 'end' : `${Math.round((100 * off) / max)}%`) : '')
+  const arrow = (dir: 1 | -1): unknown => {
+    const isOff = dir < 0 ? listOff <= 0 : listOff >= listMax
+    return el(els, 'Box', { key: `list:${dir < 0 ? 'upbar' : 'downbar'}`, flexShrink: 0, justifyContent: 'center', alignItems: 'center', gap: 'sm' },
+      el(els, 'Button', { key: `list:${dir < 0 ? 'up' : 'down'}`, label: dir < 0 ? '▲' : '▼', variant: 'secondary', dimColor: isOff || !listMax, onPress: () => page(dir) }),
+      listMax ? T(els, where(listOff, listMax), { key: `list:${dir < 0 ? 'up' : 'down'}:pos`, dimColor: true, size: 'caption' }) : null)
+  }
+  const setFilter = (f: Partial<ListFilter>): void => {
+    listFilter = { ...listFilter, ...f }
+    listOff = 0
+    $.ui.invalidate('ui.render')
+  }
+  const shownCount = s ? filterAgents(s.agents, listFilter).length : 0
+  const stages = [...new Set((s?.agents ?? []).map(a => a.stage))].sort()
+  const STATES: [ListFilter['state'], string][] = [['all', 'all'], ['live', '● working'], ['done', '✓ done'], ['failed', '✗ failed'], ['other', '? other']]
+  const filterPanel = filterOpen
+    ? el(els, 'Box', { key: 'filter', flexDirection: 'column', gap: 'xs', borderStyle: 'round', borderColor: 'promptBorder', paddingX: 1 },
+        el(els, 'Box', { key: 'filter:states', gap: 'xs', flexWrap: 'wrap' },
+          ...STATES.map(([v, label]) => el(els, 'Button', { key: `filter:state:${v}`, label, variant: listFilter.state === v ? 'primary' : 'secondary', onPress: () => setFilter({ state: v }) }))),
+        stages.length > 1
+          ? el(els, 'Select', { key: 'filter:stage', label: 'stage', value: listFilter.stage, options: [{ value: '', label: 'every stage' }, ...stages.map(st => ({ value: st, label: stageLabelOf(st, s) }))], onSelect: (v: string) => setFilter({ stage: v }) })
+          : null,
+        el(els, 'Input', { key: 'filter:text', placeholder: 'role, task or last line', value: listFilter.text, submitLabel: 'find', onSubmit: (v: string) => setFilter({ text: v }) }),
+        isFiltered(listFilter) ? el(els, 'Button', { key: 'filter:clear', label: 'clear the filter', plain: true, dimColor: true, onPress: () => setFilter({ state: 'all', stage: '', text: '' }) }) : null)
+    : null
+  const head = el(els, 'Box', { key: 'list:head', flexDirection: 'column', flexShrink: 0, gap: 'xs' },
+    el(els, 'Box', { key: 'list:top', alignItems: 'center', gap: 'sm' },
+      T(els, s ? (isFiltered(listFilter) ? `${shownCount} of ${s.agents.length} agents` : `● ${s.counts.live} ✓ ${s.counts.done} ✗ ${s.counts.error + s.counts.dead} · ${s.agents.length} agents`) : 'loading…', { key: 'sum', bold: true, wrap: 'truncate-end' }),
+      el(els, 'Button', { key: 'filter:toggle', label: filterOpen ? 'filter ▴' : isFiltered(listFilter) ? 'filter ●' : 'filter', variant: filterOpen || isFiltered(listFilter) ? 'primary' : 'secondary', onPress: () => { filterOpen = !filterOpen; $.ui.invalidate('ui.render') } })),
+    filterPanel,
+    arrow(-1))
   // The list is a column of the window's height, turned by ▲ ▼; the dashboard or chat beside it is as long as it is
   // and the pane scrolls it under the wheel as the surface scrolls any pane. The list follows the window: once a
   // scroll stops it is drawn from the row the window shows first (it rides the page while the page moves).
@@ -665,10 +703,11 @@ function drawCenter($: Api, els: Els, s: Snapshot | null, isRich: boolean, isDes
   return el(els, 'Box', { key: 'center', flexDirection: 'row', gap: 'md', paddingTop: 1, paddingLeft: 2.5, paddingRight: 1, minHeight: centerRows },
     el(els, 'Box', { key: 'list:lane', width: '17%', minWidth: LIST_MIN_COLS, flexShrink: 0, position: 'relative' },
       el(els, 'Box', { key: 'list:follow', position: 'absolute', top: centerOffset, left: 0, right: 0 },
-        column(els, 'list', { flexGrow: 1 }, head, list, listOff))),
+        column(els, 'list', { flexGrow: 1 }, head, list, listOff, arrow(1)))),
     el(els, 'Box', { key: 'right', flexDirection: 'column', flexGrow: 1, flexShrink: 1, gap: 'sm' }, tabs, ...body, el(els, 'Box', { key: 'right:end', height: 2 })))
 }
 
+const stageLabelOf = (stage: string, s: Snapshot | null): string => s?.agents.find(a => a.stage === stage)?.stage_name ?? stage
 const listColsOf = (cols: number): number => Math.max(LIST_MIN_COLS, Math.floor(cols * 0.17))
 
 export type CenterPages = { listOff: number; listMax: number; listLimit: number; rows: number }

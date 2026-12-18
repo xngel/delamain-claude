@@ -78,7 +78,8 @@ Desktop Code tab:
 - **`/agent-top --full`, or the `full` button left of the `agents` counts in the prompt footer, opens the control center** over the whole window (the Code tab's expanded view; the terminal's
   full seat). On the left, a narrow list of every agent, as tall as it needs (two lines each: state, role, age; what
   it does now), the first 100, the next 100 added as it scrolls to its end; on the right, two tabs. The list is a column of
-  the window's height, turned a screen at a time by `▲` / `▼` in its head; the dashboard or chat beside it scrolls
+  the window's height, turned a screen at a time by `▲` over it and `▼` under it, with a `filter` in its head
+  (by state, by stage, by a text in the role, task or last line); the dashboard or chat beside it scrolls
   with the pane, under the wheel or a touchpad (the list follows the window, put back in place once a scroll stops: the surface has no fixed position for a plugin's element). A pick or a tab brings the top back in view. The dashboard's head also says when the mod started and how long its first agent list
   took. **Dashboard**: tiles (working and quiet, done with the success rate, failed,
   spend, turns, context in use, owner questions, locks, stages and idle ones, the median run, whether the plan window
