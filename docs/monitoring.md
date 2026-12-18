@@ -79,7 +79,9 @@ Desktop Code tab:
   full seat). On the left, a narrow list of every agent, as tall as it needs (two lines each: state, role, age; what
   it does now), the first 100, the next 100 added as it scrolls to its end; on the right, two tabs. Each side scrolls by itself
   under the wheel or a touchpad, and `▲` / `▼` in its head page it (the list's head and the tabs stay put); a
-  picked agent's chat opens at its latest lines. **Dashboard**: tiles (working and quiet, done with the success rate, failed,
+  picked agent's chat opens at its latest lines. The surface hands a plugin the wheel only for a move its window can
+  make, so the center is drawn between two blank margins and the window held on it; the dashboard's head also says
+  when the mod started and how long its first agent list took. **Dashboard**: tiles (working and quiet, done with the success rate, failed,
   spend, turns, context in use, owner questions, locks, stages and idle ones, the median run, whether the plan window
   lasts to its reset at the current pace, resumes, the last 24 h of spend, the Claude 5 h window);
   **Needs attention** (overdue questions, a plan window ahead of its pace, quiet agents, the latest failures with their

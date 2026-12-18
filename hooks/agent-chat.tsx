@@ -29,6 +29,8 @@ export type ChatData = { agent: string; stage: string; alive: boolean; items: Ch
 export type ChatDeps = {
   /** The freshest snapshot agent-top holds (every stage), or null before the first; agent-top polls it on its own clock. */
   snapshot: () => Snapshot | null
+  /** When the session started and its first agent list came, for the dashboard's head (why a start is slow). */
+  timing?: () => string
 }
 
 type Note = { text: string; isError: boolean }
@@ -70,7 +72,11 @@ let listMax = 0 // the furthest each can go, from the last drawing's estimate of
 let rightMax = 0
 let centerCols = 160 // the pane's width in cells and rows, as last drawn
 let centerRows = 40
-const OVERHANG = 8 // rows the center's tree runs past the pane, so the surface has a window to move and asks
+// The surface hands the wheel to the plugin only for a move its window can make: at the top of a tree no taller than
+// the pane there is none, up or down. So the center is drawn between two blank margins and the window held on it,
+// HOLD rows down: every tick, up or down, then asks `ui.scroll`, which moves a column and puts the window back.
+const HOLD = 6
+let holdAsked = 0 // when the window was last asked back onto the center
 const ROW_PX = 16 // a row on the desktop, in CSS pixels, on the short side: a chart's estimate errs long
 const COL_PX = 8
 let listLimit = LIST_CHUNK // how many agents the center's list draws; scrolling to the end adds the next chunk
@@ -512,7 +518,7 @@ function drawDashboard($: Api, els: Els, s: Snapshot, isDesktop: boolean): unkno
   const at = `${String(gen.getHours()).padStart(2, '0')}:${String(gen.getMinutes()).padStart(2, '0')}:${String(gen.getSeconds()).padStart(2, '0')}`
   const head = el(els, 'Box', { key: 'dash:head', gap: 'sm', alignItems: 'center' },
     T(els, 'Dashboard', { size: 'heading', weight: 'semibold', bold: true }),
-    T(els, `${s.agents.length} agents · ${s.stages.length} stages · data of ${at}`, { dimColor: true }))
+    T(els, `${s.agents.length} agents · ${s.stages.length} stages · data of ${at}${deps?.timing ? ` · ${deps.timing()}` : ''}`, { dimColor: true }))
 
   const tileRow = el(els, 'Box', { key: 'dash:tiles', flexDirection: 'row', flexWrap: 'wrap', gap: 'sm' },
     ...tiles(s).map(t => el(els, 'Box', { key: `tile:${t.key}`, flexDirection: 'column', borderStyle: 'round', borderColor: t.color ?? 'promptBorder', paddingX: 1, minWidth: 16 },
@@ -648,10 +654,12 @@ function drawCenter($: Api, els: Els, s: Snapshot | null, isRich: boolean, isDes
   const right = el(els, 'Box', { key: 'right:head', alignItems: 'center', gap: 'sm', flexShrink: 0 }, tabs, pager('right', rightOff, rightMax))
   // A tree no taller than the pane gets no wheel on the desktop (nothing to scroll), so the center is drawn a little
   // taller than the pane and the `ui.scroll` hook holds the window at its top: the rows under it stay blank.
-  return el(els, 'Box', { key: 'center-all', flexDirection: 'column', height: centerRows + OVERHANG },
-    el(els, 'Box', { key: 'center', flexDirection: 'row', gap: 'md', height: centerRows, overflow: 'hidden' },
+  return el(els, 'Box', { key: 'center-all', flexDirection: 'column', height: centerRows + 2 * HOLD },
+    el(els, 'Box', { key: 'center:above', height: HOLD, flexShrink: 0 }),
+    el(els, 'Box', { key: 'center', flexDirection: 'row', gap: 'md', height: centerRows, overflow: 'hidden', flexShrink: 0 },
       column(els, 'list', { width: '17%', minWidth: LIST_MIN_COLS, flexShrink: 0 }, head, list, listOff),
-      column(els, 'right', { flexGrow: 1, flexShrink: 1 }, right, body, rightOff)))
+      column(els, 'right', { flexGrow: 1, flexShrink: 1 }, right, body, rightOff)),
+    el(els, 'Box', { key: 'center:below', height: HOLD, flexShrink: 0 }))
 }
 
 const listColsOf = (cols: number): number => Math.max(LIST_MIN_COLS, Math.floor(cols * 0.17))
@@ -693,6 +701,12 @@ export function registerChat(on: On, d: ChatDeps): void {
     const els = $.ui.resolve(e) as unknown as Els
     if (e.requestId === CENTER) {
       try {
+        // the window off the center (it opens at the top): put it back, from a timer (never from a drawing)
+        const now = await $.clock.now()
+        if ((e.props.scroll?.offset ?? HOLD) !== HOLD && now - holdAsked > 500) {
+          holdAsked = now
+          $.clock.after(0, () => void $.ui.scroll({ in: CENTER, to: { key: 'center' }, block: 'start' }).catch(() => undefined))
+        }
         centerCols = e.props.bodyColumns ?? centerCols
         centerRows = Math.max(12, e.props.scroll?.bodyRows ?? e.viewport?.rows ?? centerRows)
         return drawCenter($, els, d.snapshot(), isRich, e.surface === 'desktop') as never
@@ -719,7 +733,7 @@ export function registerChat(on: On, d: ChatDeps): void {
     if (e.origin.kind !== 'person') return next(e)
     if (e.by) scrollCenter(e.by, e.pointer ? e.pointer.column : null, d.snapshot()?.agents.length ?? 0)
     $.ui.invalidate('ui.render')
-    return next({ ...e, offset: 0 }) // the window stays at the top, whatever moved it
+    return next({ ...e, offset: HOLD }) // the window back on the center, whatever moved it
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {

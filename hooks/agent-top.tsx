@@ -81,6 +81,14 @@ let stages: string[] = []
 let isAll = false
 let isOpen = false
 let isMissing = false
+let sessionAt: number | null = null // when session.start reached the mod, and when its first agent list came
+let firstDataAt: number | null = null
+function startTiming(): string {
+  if (sessionAt === null) return ''
+  const t = new Date(sessionAt)
+  const at = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}:${String(t.getSeconds()).padStart(2, '0')}`
+  return `mod started ${at}${firstDataAt !== null ? `, first data in ${Math.max(0, Math.round((firstDataAt - sessionAt) / 1000))} s` : ''}`
+}
 let running: Promise<void> | null = null // the refresh in flight
 let isForced = false
 let error: string | null = null
@@ -324,6 +332,7 @@ async function runOnce($: Api, isForce: boolean): Promise<void> {
     const c = await callCli($, ['--json', ...(isCenterOpen() ? ['--stats'] : [])])
     if (c.ok) {
       try {
+        if (firstDataAt === null) firstDataAt = now
         applyWatch($, parseSnapshot(c.stdout, now))
       } catch (err) {
         errors.push(err instanceof Error ? err.message : String(err))
@@ -555,9 +564,10 @@ function toggle($: Api): Promise<unknown> {
 }
 
 export const register: Register = on => {
-  registerChat(on, { snapshot: knownSnap })
+  registerChat(on, { snapshot: knownSnap, timing: startTiming })
 
   on('session.start', async ($, e, next) => {
+    if (sessionAt === null) sessionAt = await $.clock.now()
     try {
       await $.command.register({
         name: 'agent-top',

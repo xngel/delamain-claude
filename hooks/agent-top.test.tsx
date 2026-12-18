@@ -2316,7 +2316,9 @@ test('the control center scrolls in two columns of its own: each a clipped view 
   const tree = await pane.drawn()
   const d = JSON.stringify(tree)
   expect(d).toContain('"key":"center","flexDirection":"row","gap":"md","height":30,"overflow":"hidden"') // the pane's height
-  expect(d).toContain('"key":"center-all","flexDirection":"column","height":38') // a little taller: the surface hands over the wheel
+  expect(d).toContain('"key":"center-all","flexDirection":"column","height":42') // blank margins above and below:
+  expect(d).toContain('"key":"center:above","height":6') // the window held between them can move both ways, so the
+  expect(d).toContain('"key":"center:below","height":6') // surface hands over the wheel up as well as down
   expect(d).toContain('"key":"list:body","position":"absolute","top":0')
   expect(d).toContain('"key":"right:body","position":"absolute","top":0')
   expect((d.match(/"key":"pick:/g) ?? []).length).toBe(100) // a chunk of the list, no button
