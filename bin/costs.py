@@ -83,12 +83,17 @@ def budget_check(stage: str) -> str:
     return ""
 
 
+def usd_text(usd: float) -> str:
+    """Dollars with cents; a non-zero amount below a cent keeps its first digits instead of reading as $0.00."""
+    return f"${usd:.4f}" if 0 < usd < 0.01 else f"${usd:.2f}"
+
+
 def table(stage: str) -> str:
     total, rows = stage_spend(stage)
-    out = [f"stage {stage}: ${total:.2f} reported by agents" + (
+    out = [f"stage {stage}: {usd_text(total)} reported by agents" + (
         f" of the ${stage_budget(stage):g} budget" if stage_budget(stage) else "")]
     for role, usd, engine, cap in rows:
-        spent = f"${usd:.2f}" if usd is not None else "unknown"
+        spent = usd_text(usd) if usd is not None else "unknown"
         out.append(f"  {role:<24} {spent:>10}  {engine}" + (f"  (limit ${cap:g}/run)" if cap else ""))
     if not rows:
         out.append("  no agents")
