@@ -2315,7 +2315,8 @@ test('the control center scrolls in two columns of its own: each a clipped view 
   const pane = await $.ui.mount({ ...PANE, requestId: 'delamain-center', props: { ...PANE.props, placement: 'full', bodyColumns: 160, scroll: { offset: 0, bodyRows: 30 } }, surface: 'desktop' })
   const tree = await pane.drawn()
   const d = JSON.stringify(tree)
-  expect(d).toContain('"key":"center","flexDirection":"row","gap":"md","height":30,"overflow":"hidden"') // the pane's height: no window to scroll
+  expect(d).toContain('"key":"center","flexDirection":"row","gap":"md","height":30,"overflow":"hidden"') // the pane's height
+  expect(d).toContain('"key":"center-all","flexDirection":"column","height":38') // a little taller: the surface hands over the wheel
   expect(d).toContain('"key":"list:body","position":"absolute","top":0')
   expect(d).toContain('"key":"right:body","position":"absolute","top":0')
   expect((d.match(/"key":"pick:/g) ?? []).length).toBe(100) // a chunk of the list, no button
@@ -2334,6 +2335,17 @@ test('the control center scrolls in two columns of its own: each a clipped view 
   expect(rightRows).toBeGreaterThan(60)
   expect(rightRows).toBeLessThan(1000)
   expect(listRows).toBeGreaterThan(200) // 100 agents, two lines and a gap each
+  // ▲ ▼ page each side by itself, for a touchpad or a surface that keeps the wheel
+  await pane.press({ key: 'right:down' })
+  let p = JSON.stringify(await pane.drawn())
+  expect(p).toContain('"key":"right:body","position":"absolute","top":-22')
+  expect(p).toContain('"key":"list:body","position":"absolute","top":0')
+  await pane.press({ key: 'list:down' })
+  await pane.press({ key: 'list:down' })
+  await pane.press({ key: 'right:up' })
+  p = JSON.stringify(await pane.drawn())
+  expect(p).toContain('"key":"list:body","position":"absolute","top":-44')
+  expect(p).toContain('"key":"right:body","position":"absolute","top":0')
   await pane.press({ key: 'pick:stage-a/a3' })
   expect(JSON.stringify(await pane.drawn())).toContain('Chat · a3')
   await pane.unmount()

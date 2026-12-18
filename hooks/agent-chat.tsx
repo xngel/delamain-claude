@@ -70,6 +70,7 @@ let listMax = 0 // the furthest each can go, from the last drawing's estimate of
 let rightMax = 0
 let centerCols = 160 // the pane's width in cells and rows, as last drawn
 let centerRows = 40
+const OVERHANG = 8 // rows the center's tree runs past the pane, so the surface has a window to move and asks
 const ROW_PX = 16 // a row on the desktop, in CSS pixels, on the short side: a chart's estimate errs long
 const COL_PX = 8
 let listLimit = LIST_CHUNK // how many agents the center's list draws; scrolling to the end adds the next chunk
@@ -626,14 +627,31 @@ function drawCenter($: Api, els: Els, s: Snapshot | null, isRich: boolean, isDes
   rightMax = Math.max(0, Math.ceil(rowsOf(body, rightCols) * 1.1) - (centerRows - 4))
   listOff = Math.min(Math.max(0, listOff), listMax)
   rightOff = Math.min(Math.max(0, rightOff), rightMax)
+  const page = (side: 'list' | 'right', dir: 1 | -1): void => {
+    const by = dir * Math.max(4, centerRows - 8)
+    if (side === 'list') listOff = Math.max(0, Math.min(listOff + by, listMax))
+    else rightOff = Math.max(0, Math.min(rightOff + by, rightMax))
+    if (side === 'list' && dir > 0 && listLimit < (s?.agents.length ?? 0) && listOff >= listMax - centerRows / 2) listLimit += LIST_CHUNK
+    $.ui.invalidate('ui.render')
+  }
+  const pager = (side: 'list' | 'right', off: number, max: number): unknown =>
+    max
+      ? el(els, 'Box', { key: `${side}:pager`, gap: 'xs', alignItems: 'center' },
+          el(els, 'Button', { key: `${side}:up`, label: '▲', plain: true, dimColor: off <= 0, onPress: () => page(side, -1) }),
+          el(els, 'Button', { key: `${side}:down`, label: '▼', plain: true, dimColor: off >= max, onPress: () => page(side, 1) }),
+          T(els, where(off, max), { key: `${side}:pos`, dimColor: true, size: 'caption' }))
+      : null
   const where = (off: number, max: number): string => (max ? (off <= 0 ? 'top · scroll for more' : off >= max ? 'end' : `${Math.round((100 * off) / max)}%`) : '')
   const head = el(els, 'Box', { key: 'list:head', flexDirection: 'column', flexShrink: 0 },
     T(els, s ? `● ${s.counts.live} ✓ ${s.counts.done} ✗ ${s.counts.error + s.counts.dead} · ${s.agents.length} agents` : 'loading…', { key: 'sum', bold: true, wrap: 'truncate-end' }),
-    listMax ? T(els, where(listOff, listMax), { key: 'list:pos', dimColor: true, size: 'caption' }) : null)
-  const right = el(els, 'Box', { key: 'right:head', alignItems: 'center', gap: 'sm', flexShrink: 0 }, tabs, rightMax ? T(els, where(rightOff, rightMax), { key: 'right:pos', dimColor: true, size: 'caption' }) : null)
-  return el(els, 'Box', { key: 'center', flexDirection: 'row', gap: 'md', height: centerRows, overflow: 'hidden' },
-    column(els, 'list', { width: '17%', minWidth: LIST_MIN_COLS, flexShrink: 0 }, head, list, listOff),
-    column(els, 'right', { flexGrow: 1, flexShrink: 1 }, right, body, rightOff))
+    pager('list', listOff, listMax))
+  const right = el(els, 'Box', { key: 'right:head', alignItems: 'center', gap: 'sm', flexShrink: 0 }, tabs, pager('right', rightOff, rightMax))
+  // A tree no taller than the pane gets no wheel on the desktop (nothing to scroll), so the center is drawn a little
+  // taller than the pane and the `ui.scroll` hook holds the window at its top: the rows under it stay blank.
+  return el(els, 'Box', { key: 'center-all', flexDirection: 'column', height: centerRows + OVERHANG },
+    el(els, 'Box', { key: 'center', flexDirection: 'row', gap: 'md', height: centerRows, overflow: 'hidden' },
+      column(els, 'list', { width: '17%', minWidth: LIST_MIN_COLS, flexShrink: 0 }, head, list, listOff),
+      column(els, 'right', { flexGrow: 1, flexShrink: 1 }, right, body, rightOff)))
 }
 
 const listColsOf = (cols: number): number => Math.max(LIST_MIN_COLS, Math.floor(cols * 0.17))
@@ -699,9 +717,9 @@ export function registerChat(on: On, d: ChatDeps): void {
   // `$.ui.scroll` passes on.
   on('ui.scroll', { requestId: CENTER }, async ($, e, next) => {
     if (e.origin.kind !== 'person') return next(e)
-    scrollCenter(e.by, e.pointer ? e.pointer.column : null, d.snapshot()?.agents.length ?? 0)
+    if (e.by) scrollCenter(e.by, e.pointer ? e.pointer.column : null, d.snapshot()?.agents.length ?? 0)
     $.ui.invalidate('ui.render')
-    return {}
+    return next({ ...e, offset: 0 }) // the window stays at the top, whatever moved it
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
