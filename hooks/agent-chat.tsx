@@ -174,6 +174,7 @@ export async function openCenter($: Api, pick: Agent | null): Promise<string> {
   if (!opened.isPlaced) return 'no surface placed the control center'
   centerOpen = true
   ensureTimer($)
+  $.ui.invalidate('ui.render')
   const s = deps?.snapshot()
   const first = centerPick ? s?.agents.find(a => agentKey(a) === centerPick) : s?.agents[0]
   if (first) {
@@ -343,7 +344,20 @@ export function chatBody($: Api, els: Els, c: Chat, isRich: boolean): unknown[] 
   return out
 }
 
-function centerList($: Api, els: Els, s: Snapshot | null): unknown {
+/**
+ * A level as a coloured Box of whole-percent width inside a track (a Button holds no Progress, and the cards are
+ * Buttons): on the desktop a thin bar, on the terminal one row; its label beside it.
+ */
+function levelBar(els: Els, key: string, label: string, percent: number, isDesktop: boolean): unknown {
+  const p = Math.min(100, Math.max(0, Math.round(percent)))
+  const h = isDesktop ? 0.3 : 1
+  return el(els, 'Box', { key, flexDirection: 'row', gap: 'sm', alignItems: 'center' },
+    el(els, 'Box', { key: `${key}:track`, width: '60%', height: h, backgroundColor: isDesktop ? 'promptBorder' : 'userMessageBackground' },
+      p > 0 ? el(els, 'Box', { key: `${key}:fill`, width: `${p}%`, height: h, backgroundColor: levelColor(p) }) : null),
+    T(els, label, { key: `${key}:label`, dimColor: true }))
+}
+
+function centerList($: Api, els: Els, s: Snapshot | null, isDesktop: boolean): unknown {
   const agents = s?.agents ?? []
   const cards = agents.map(a => {
     const key = agentKey(a)
@@ -355,7 +369,7 @@ function centerList($: Api, els: Els, s: Snapshot | null): unknown {
         el(els, 'Box', { key: `${key}:l1`, gap: 'sm' }, T(els, ` ${b.label} `, { backgroundColor: b.bg, color: b.fg, bold: true }), T(els, a.role, { bold: true }), T(els, a.stage_name ?? a.stage, { dimColor: true })),
         T(els, taskText(a), { key: `${key}:task`, wrap: 'truncate-end' }),
         T(els, nowText(a), { key: `${key}:now`, dimColor: !a.alive, color: a.alive ? 'green' : undefined, wrap: 'truncate-end' }),
-        pct !== null && els.Progress ? el(els, 'Progress', { key: `${key}:ctx`, label: 'context', value: pct, max: 100, valueText: `${pct}%`, color: levelColor(pct) }) : null,
+        pct !== null ? levelBar(els, `${key}:ctx`, `context ${pct}%`, pct, isDesktop) : null,
         T(els, `${modelLabel(a)} · ${fmtAge(a.age_s)} · ${fmtCost(a.cost_usd)}`, { key: `${key}:meta`, dimColor: true })))
   })
   return el(els, 'Box', { key: 'list', flexDirection: 'column', width: '34%', gap: 'sm', overflowY: 'scroll' },
@@ -368,6 +382,14 @@ function pick($: Api, a: Agent): void {
   const c = chatOf(a)
   $.ui.invalidate('ui.render')
   void fetchChat($, c)
+}
+
+function drawCenter($: Api, els: Els, s: Snapshot | null, isRich: boolean, isDesktop: boolean): unknown {
+  const a = centerPick ? s?.agents.find(x => agentKey(x) === centerPick) ?? null : null
+  const right = a ? chatBody($, els, chatOf(a), isRich) : [T(els, s ? 'pick an agent on the left' : 'loading the agents…', { key: 'hint', dimColor: true })]
+  return el(els, 'Box', { key: 'center', flexDirection: 'row', gap: 'md' },
+    centerList($, els, s, isDesktop),
+    el(els, 'Box', { key: 'chat', flexDirection: 'column', flexGrow: 1, gap: 'sm' }, ...right))
 }
 
 /** agent-top's `ui.close` hook passes each closed pane id here (one hook per event: the engine takes one unmatched). */
@@ -383,19 +405,22 @@ export function registerChat(on: On, d: ChatDeps): void {
     const isRich = e.surface === 'desktop' || e.surface === 'terminal'
     const els = $.ui.resolve(e) as unknown as Els
     if (e.requestId === CENTER) {
-      const s = d.snapshot()
-      const a = centerPick ? s?.agents.find(x => agentKey(x) === centerPick) ?? null : null
-      const right = a ? chatBody($, els, chatOf(a), isRich) : [T(els, 'pick an agent on the left', { key: 'hint', dimColor: true })]
-      return el(els, 'Box', { key: 'center', flexDirection: 'row', gap: 'md' },
-        centerList($, els, s),
-        el(els, 'Box', { key: 'chat', flexDirection: 'column', flexGrow: 1, gap: 'sm' }, ...right)) as never
+      try {
+        return drawCenter($, els, d.snapshot(), isRich, e.surface === 'desktop') as never
+      } catch (err) {
+        return T(els, `control center: ${err instanceof Error ? err.message : String(err)}`, { color: 'red', wrap: 'wrap' }) as never
+      }
     }
     if (!e.requestId.startsWith(CHAT_PREFIX)) return next(e)
     const c = [...chats.values()].find(x => x.id === e.requestId)
     if (!c) return next(e)
     openIds.add(c.id)
     c.agent = freshAgent(agentKey(c.agent), c.agent)
-    return el(els, 'Box', { key: 'chat', flexDirection: 'column', gap: 'sm' }, ...chatBody($, els, c, isRich)) as never
+    try {
+      return el(els, 'Box', { key: 'chat', flexDirection: 'column', gap: 'sm' }, ...chatBody($, els, c, isRich)) as never
+    } catch (err) {
+      return T(els, `chat: ${err instanceof Error ? err.message : String(err)}`, { color: 'red', wrap: 'wrap' }) as never
+    }
   })
 
   // the band: live agents, each a press away from its chat

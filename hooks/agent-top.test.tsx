@@ -2111,7 +2111,7 @@ test('the band above the prompt lists working agents and opens a chat; hide keep
 })
 
 test('/agent-top --full opens the control center over the whole window: cards on the left, the picked chat on the right', async ($, on) => {
-  const a = agent()
+  const a = agent({ ctx_window: 200000 }) // a known window: the card draws its context bar (a Button holds no Progress)
   const { opened } = await withChat($, on, a, () => CHAT_JSON(true))
   await run($, '--full', 'agent-top')
   const center = opened.find(o => o.id === 'delamain-center')
@@ -2121,5 +2121,6 @@ test('/agent-top --full opens the control center over the whole window: cards on
   expect(drawn).toContain('1 working')
   expect(drawn).toContain('Build the thing')
   expect(drawn).toContain('Brief · run 1')
+  expect(drawn).toContain('context 26%')
   await pane.unmount()
 })

@@ -602,8 +602,9 @@ export const register: Register = on => {
       if (args.stages.length || args.isAll) {
         stages = args.stages
         isAll = args.isAll
-        await refresh($, true)
       }
+      // the cards need the list: wait for it a little, as the pane does (a slow one fills in when it comes)
+      await Promise.race([refresh($, true), $.clock.sleep(OPEN_WAIT_MS)])
       const found = args.role !== null ? findByRole(knownSnap()?.agents ?? [], args.role, stages) : null
       return { text: await openCenter($, found ?? null) }
     }
