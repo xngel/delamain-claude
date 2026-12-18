@@ -45,7 +45,7 @@ journal with a filter, and `m` / `x` to message or stop an agent after a y/N pro
 Claude Code (mods are on by default) runs the plugin's mod, `hooks/agent-top.tsx`, in the terminal and in the
 Desktop Code tab:
 
-- **`/agent-top [role] [--stage S] [--all]` opens a pane**, and so does the `agents ● 4 ✓ 9 ✗ 0` button in the prompt
+- **`/agent-top [role] [--stage S] [--all] [--full]` opens a pane**, and so does the `agents ● 4 ✓ 9 ✗ 0` button in the prompt
   footer next to the model picker; a second `/agent-top` or a second press closes it. The mod registers `/agent-top`
   itself and also answers `/delamain:agent-top`. It never opens by itself. Views: **Agents** (`a`; ↑/↓ move
   the `❯` cursor, Enter or the row's digit `1`–`9` opens the agent card), the **agent card** (state, model, turns, a
@@ -63,8 +63,25 @@ Desktop Code tab:
   after the text is part of the text) and answers
   with its summary: one line per recipient, the skipped stages, the hubs silent for over 12 hours (a line to them waits
   until they wake) and the counts. A bare `/broadcast` lists who would get it and sends nothing. From a session that is not a registered hub the line is signed `owner`.
-- **Read-only otherwise.** No send, stop or message button. The pane writes nothing: it runs `bin/agent-top --json` and draws the
-  result (the Summary's `close` runs `bin/hub close` for the stage's own name, in its home, as `AGENT_HUB_HOME`). Messaging and stopping stay in the console (`m` / `x`) and in `agent send` / `agent stop`. `agent-top` itself
+- **Controls on the agent card.** A message field: Enter runs `agent send` in the agent's home, into the inbox of a live
+  agent or as a resume of a finished one (the button says `send` or `resume`). `stop` shows while the agent runs and
+  takes two presses: the first arms it (red, `stop ROLE? press again`) for 10 s, the second runs `agent stop`. The
+  answer's first line shows on the card. `chat` (`o`) opens the agent's chat pane.
+- **A chat pane per agent.** It shows the whole conversation, run by run, from `agent chat ROLE --json`. Each run opens
+  with what started it: the brief, or the hub's or the owner's message. Then come the agent's text (Markdown), each
+  tool call folded to one line (`✓`, `✗`, or `⋯` while running; a press unfolds its input and output), permission
+  refusals, and the end of the run with its turns and cost. Under it sit the same message field and two-press `stop`.
+  It follows the end of the conversation, polls every 2 s while the agent works and every 10 s after, and several can
+  stay open side by side. Codex agents show their prompts and ends only.
+- **A band above the prompt** while agents work: one chip per live agent (up to four) with what it is doing now; a press
+  opens its chat, `⤢` opens the control center, `hide` hides the band until the set of working agents changes.
+- **`/agent-top --full` opens the control center** over the whole window (the Code tab's expanded view; the terminal's
+  full seat). On the left, every agent as a card: badge, task, what it does now, a context bar, model, age and cost. On
+  the right, the chat of the agent picked there, with its controls. `--stage S` and a role work as for the pane.
+- **What it writes.** The pane runs `bin/agent-top --json` and `bin/agent chat --json` and draws the result. It writes
+  only through the controls above (`agent send`, `agent stop`) and the Summary's `close` (`bin/hub close` for the
+  stage's own name). Each runs in the agent's or the stage's own home, as `AGENT_HUB_HOME`; on Windows through `python`.
+  The console has the same controls (`m` / `x`). `agent-top` itself
   writes one file per home it reads, its read cache `<hub home>/.state/agent-top/cache.sqlite` (or under `$AGENT_HUB_STATE_DIR`): the
   log offsets of the last run, so the next one reads only what the logs gained. `AGENT_TOP_CACHE=0` turns it off.
 - **When data is slow.** Each answer is drawn when it comes. A card whose call failed or took over 60 s says

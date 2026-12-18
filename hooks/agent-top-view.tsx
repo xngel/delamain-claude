@@ -45,7 +45,7 @@ import {
 } from './agent-top-model'
 import type { Agent, Card, Counts, FeedItem, LimitWindow, Snapshot, StageRow, Target, View } from './agent-top-model'
 
-export type Els = Pick<Elements['terminal'], 'Box' | 'Text' | 'Button'>
+export type Els = Pick<Elements['terminal'], 'Box' | 'Text' | 'Button' | 'Input'>
 
 /** Below this many body columns the pane drops its frames and the list's meta column. */
 export const COMPACT_COLS = 44
@@ -74,6 +74,11 @@ export type PaneModel = {
   nowMs: number
   /** The Stages section's close flow: the stage armed by a first press, the one being closed, the last result. */
   closing: { armed: string | null; running: string | null; note: { text: string; isError: boolean; isWarn?: boolean } | null }
+  /**
+   * The card's controls: whether its agent's `stop` is armed (the next press stops it), the action running now
+   * (`send` / `stop`), and the last action's result, drawn above the controls. Absent: the card draws no controls.
+   */
+  control?: { stopArmed: boolean; busy: 'send' | 'stop' | null; note: { text: string; isError: boolean } | null }
 }
 
 export type PaneActions = {
@@ -86,6 +91,12 @@ export type PaneActions = {
   step: (dir: -1 | 1) => void
   /** A press of a stage's `close` Button: arms it, or (armed) runs the close. */
   close: (stage: string) => void
+  /** Enter in the card's message field: `agent send` (a live agent's inbox; a finished one resumes with it). */
+  send?: (a: Agent, text: string) => void
+  /** A press of the card's `stop` Button: arms it, or (armed) runs `agent stop`. */
+  stop?: (a: Agent) => void
+  /** Opens the agent's chat pane (hooks/agent-chat.tsx): its whole conversation. */
+  chat?: (a: Agent) => void
 }
 
 type Style = { color?: string; bg?: string; dim?: boolean; bold?: boolean; italic?: boolean; strike?: boolean }
@@ -522,7 +533,9 @@ export function drawPane(els: Els, m: PaneModel, act: PaneActions): Drawn {
     const cardRows = lines.length + (isFramed ? 2 : 0)
 
     // the feed: fixed time and tool columns, the newest at the bottom, as many as fit
-    const feedRoom = Math.max(2, budget - cardRows - 2) // its rule and the Back row
+    const controlRows = controlsOf(a)
+    // its rule, and the controls (the Back row alone when there are none)
+    const feedRoom = Math.max(2, budget - cardRows - 1 - Math.max(1, controlRows.length))
     const feedRows: RenderChildren[] = []
     const items = m.card?.feed ?? []
     // every row: its time (`--:--:--` where the log has none: a run's start and end), the kind with its glyph, the text
@@ -554,7 +567,50 @@ export function drawPane(els: Els, m: PaneModel, act: PaneActions): Drawn {
     // no rows: still loading, the call failed, or an empty log; rows and a failed refresh: the rows, the failure under them
     const note = feedRows.length === 0 || m.cardError !== null ? noteRows(feedNote(m.card, m.cardError)) : []
     const feedTail = feedRows.slice(-Math.max(1, feedRoom - note.length))
-    return [cardNode, rule('Feed', w, items.length ? `last ${items.length}` : ''), ...feedTail, ...note, backButton]
+    return [cardNode, rule('Feed', w, items.length ? `last ${items.length}` : ''), ...feedTail, ...note,
+      ...(controlRows.length ? controlRows : [backButton])]
+  }
+
+  /**
+   * The card's controls under the feed: the result of the last action, a message field (Enter sends: into the inbox of
+   * a live agent, or a resume of a finished one), and Back with `stop` beside it while the agent runs (two presses).
+   */
+  function controlsOf(a: Agent): RenderChildren[] {
+    const c = m.control
+    if (!c || !act.send || !act.stop) return []
+    const send = act.send
+    const stop = act.stop
+    const out: RenderChildren[] = []
+    if (c.note) out.push(...noteRows(c.note))
+    if (c.busy) out.push(t(c.busy === 'send' ? `sending to ${a.role}…` : `stopping ${a.role}…`, { dim: true }))
+    else {
+      controls.push('msg')
+      out.push(
+        <Box key="msg-row" flexDirection="row">
+          {els.Input({
+            key: 'msg',
+            placeholder: a.alive ? `message ${a.role} (into its inbox)` : `message ${a.role} (resumes it)`,
+            submitLabel: a.alive ? 'send' : 'resume',
+            onSubmit: (text: string) => {
+              if (text.trim()) send(a, text.trim())
+            },
+          })}
+        </Box>,
+      )
+    }
+    const stopLabel = c.stopArmed ? `stop ${a.role}? press again` : 'stop'
+    out.push(
+      <Box key="card-actions" flexDirection="row" columnGap={2}>
+        <Button key="back" label="‹ Back" hotkey="b" autoFocus onPress={act.back} />
+        {act.chat && m.cols >= 30 ? <Button key="chat" label="chat" hotkey="o" onPress={() => act.chat?.(a)} /> : null}
+        {a.alive && !c.busy ? (
+          <Button key="stop" label={stopLabel} onPress={() => stop(a)}>
+            {t(stopLabel, c.stopArmed ? { color: 'red', bold: true } : {})}
+          </Button>
+        ) : null}
+      </Box>,
+    )
+    return out
   }
 
   /** The feed's note (feedNote), wrapped to the body: a warning in yellow, else dim. */

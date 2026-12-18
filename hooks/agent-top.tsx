@@ -8,6 +8,10 @@
 //   toasts when an agent finishes, fails or dies and when a new owner question opens
 //   /broadcast "text" — one line to the hub of every open stage, through `bin/broadcast` (hooks/broadcast.tsx)
 //
+// The agent card has controls: a message field (`agent send`: a live agent's inbox, or a resume of a finished one) and,
+// while the agent runs, `stop` (`agent stop`, after two presses: the first arms it, 10 s). Both run as the person typed
+// or pressed them, never by themselves.
+//
 // Reads only, with two exceptions. Data comes from the plugin's own CLI, `bin/agent-top --json` (it keeps its read offsets in
 // its own cache, <hub home>/.state/agent-top/); the module itself writes nothing. The first exception is Summary's Stages section:
 // `close` on an idle stage runs `bin/hub close --stage S`, after two presses (the first arms it, 10 s); and /broadcast, typed by
@@ -45,6 +49,7 @@ import {
 } from './agent-top-model'
 import type { Agent, Card, CommandArgs, Memory, Snapshot, Target, View } from './agent-top-model'
 import { drawPane } from './agent-top-view'
+import { chatClosed, isCenterOpen, openCenter, openChat, registerChat } from './agent-chat'
 import { answerBroadcast, isBroadcastCommand, registerBroadcast } from './broadcast'
 import type { PaneModel } from './agent-top-view'
 
@@ -96,13 +101,30 @@ let armedTarget: { name: string; home: string | null } | null = null // what the
 let armTimer: Timer | null = null
 let closing: string | null = null // the identity of the stage whose close is running
 let closeNote: { text: string; isError: boolean; isWarn?: boolean } | null = null // its result, drawn in the Stages section
+let stopArmed: string | null = null // agentKey of the card agent whose `stop` the next press runs
+let stopTimer: Timer | null = null
+let acting: 'send' | 'stop' | null = null // the card action running now (one at a time)
+let actNote: { key: string; text: string; isError: boolean } | null = null // the last action's result, for that agent's card
+let isWindows: boolean | null = null // native Windows: the plugin's Python tools run through `python`, not by their shebang
 
 // ---------------------------------------------------------------- data
+
+/** The argv that runs one of the plugin's Python tools: the file itself, or `python <file>` on native Windows. */
+async function toolArgv($: Api, bin: string, args: string[]): Promise<string[]> {
+  if (isWindows === null) {
+    try {
+      isWindows = (await $.session.info()).platform === 'windows'
+    } catch {
+      isWindows = false
+    }
+  }
+  return isWindows ? ['python', bin, ...args] : [bin, ...args]
+}
 
 async function callCli($: Api, args: string[]): Promise<Called> {
   const bin = `${$.plugin.root}/bin/agent-top`
   try {
-    const r = await $.process.run([bin, ...args], { timeoutMs: CALL_TIMEOUT_MS, env: { PYTHONDONTWRITEBYTECODE: '1' } })
+    const r = await $.process.run(await toolArgv($, bin, args), { timeoutMs: CALL_TIMEOUT_MS, env: { PYTHONDONTWRITEBYTECODE: '1' } })
     if (r.exitCode === 127) return { ok: false, error: `${SKILL_HINT} (${bin} cannot run)`, isMissing: true }
     if (r.exitCode !== 0) return { ok: false, error: firstLine(r.stderr) || `agent-top exited with ${r.exitCode}`, isMissing: false }
     return { ok: true, stdout: r.stdout }
@@ -122,7 +144,7 @@ async function callHub($: Api, args: string[], home: string | null = null): Prom
   try {
     // a stage of another hub home is closed in that home: the tools resolve their own and would not find it
     const env = { PYTHONDONTWRITEBYTECODE: '1', ...(home ? { AGENT_HUB_HOME: home } : {}) }
-    const r = await $.process.run([bin, ...args], { timeoutMs: CALL_TIMEOUT_MS, env })
+    const r = await $.process.run(await toolArgv($, bin, args), { timeoutMs: CALL_TIMEOUT_MS, env })
     if (r.exitCode === 127) return { ok: false, error: `hub cannot run (${bin})` }
     if (r.exitCode !== 0) return { ok: false, error: firstLine(r.stderr) || firstLine(r.stdout) || `hub exited with ${r.exitCode}` }
     // the summary line; when the hub session still runs it carries the ATTENTION with how to end it, so it is kept long
@@ -134,6 +156,79 @@ async function callHub($: Api, args: string[], home: string | null = null): Prom
     if (/still running|timed? ?out/i.test(msg)) return { ok: false, error: `hub gave no answer in ${CALL_TIMEOUT_MS / 1000} s; look at the stage before closing again` }
     return { ok: false, error: `hub: ${clip(oneLine(msg), 100)}` }
   }
+}
+
+/** `bin/agent <args>` for one agent, in its stage's own home: the first line of the answer, or why it failed. */
+/** Every agent agent-top knows: the default view's, and those of the stages the pane was opened on. */
+function knownSnap(): Snapshot | null {
+  if (!allSnap || allSnap === snap) return snap
+  if (!snap) return allSnap
+  const seen = new Set(snap.agents.map(agentKey))
+  return { ...snap, agents: [...snap.agents, ...allSnap.agents.filter(a => !seen.has(agentKey(a)))] }
+}
+
+async function callAgent($: Api, args: string[], home: string | null): Promise<HubCalled> {
+  const bin = `${$.plugin.root}/bin/agent`
+  try {
+    const env = { PYTHONDONTWRITEBYTECODE: '1', ...(home ? { AGENT_HUB_HOME: home } : {}) }
+    const r = await $.process.run(await toolArgv($, bin, args), { timeoutMs: CALL_TIMEOUT_MS, env })
+    const lines = (r.exitCode === 0 ? r.stdout : r.stderr || r.stdout).split('\n').filter(l => l.trim() !== '')
+    if (r.exitCode !== 0) return { ok: false, error: clip(oneLine(lines[0] ?? `agent exited with ${r.exitCode}`), 300) }
+    return { ok: true, line: clip(oneLine(lines[0] ?? 'done'), 300) }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (/still running|timed? ?out/i.test(msg)) return { ok: false, error: `agent gave no answer in ${CALL_TIMEOUT_MS / 1000} s; look at its card before trying again` }
+    return { ok: false, error: `agent: ${clip(oneLine(msg), 100)}` }
+  }
+}
+
+/** The stage as `bin/agent` names it in the agent's own home: its own name (an id may carry the home's label). */
+const stageArg = (a: Agent): string => a.stage_name ?? a.stage
+
+function disarmStop(): void {
+  stopTimer?.cancel()
+  stopTimer = null
+  stopArmed = null
+}
+
+/** Runs one card action, says how it went on that agent's card, and refreshes the card and the list. */
+async function runAction($: Api, a: Agent, kind: 'send' | 'stop', args: string[]): Promise<void> {
+  if (acting) return
+  acting = kind
+  actNote = null
+  $.ui.invalidate('ui.render')
+  try {
+    const r = await callAgent($, args, a.home ?? null)
+    actNote = { key: agentKey(a), text: r.ok ? r.line : r.error, isError: !r.ok }
+  } finally {
+    acting = null
+    $.ui.invalidate('ui.render')
+    void refresh($, true)
+  }
+}
+
+function sendMessage($: Api, a: Agent, text: string): void {
+  disarmStop()
+  void runAction($, a, 'send', ['send', '--stage', stageArg(a), '--', a.role, text])
+}
+
+/** The first press arms `stop` for 10 s; the second, on the same agent, stops it. */
+function pressStop($: Api, a: Agent): void {
+  const key = agentKey(a)
+  if (stopArmed !== key) {
+    disarmStop()
+    stopArmed = key
+    stopTimer = $.clock.after(10000, () => {
+      if (stopArmed !== key) return
+      stopArmed = null
+      stopTimer = null
+      $.ui.invalidate('ui.render')
+    })
+    $.ui.invalidate('ui.render')
+    return
+  }
+  disarmStop()
+  void runAction($, a, 'stop', ['stop', '--stage', stageArg(a), a.role])
 }
 
 const stopPolling = (): void => {
@@ -189,7 +284,7 @@ function applyWatch($: Api, s: Snapshot): void {
 
 async function runOnce($: Api, isForce: boolean): Promise<void> {
   const now = await $.clock.now()
-  const plan = planRun({ now, lastWatchAt, isOpen, view, isAll, hasStages: stages.length > 0, hasTarget: target !== null, force: isForce })
+  const plan = planRun({ now, lastWatchAt, isOpen: isOpen || isCenterOpen(), view: isOpen ? view : 'list', isAll, hasStages: stages.length > 0, hasTarget: target !== null, force: isForce })
   if (!plan.watch && plan.extra === null) return
   const errors: string[] = []
   let isGone = false
@@ -460,12 +555,14 @@ function toggle($: Api): Promise<unknown> {
 }
 
 export const register: Register = on => {
+  registerChat(on, { snapshot: knownSnap })
+
   on('session.start', async ($, e, next) => {
     try {
       await $.command.register({
         name: 'agent-top',
         description: 'Show the headless agents live in a pane; its Summary can close an idle stage',
-        argumentHint: '[role] [--stage S] [--all]',
+        argumentHint: '[role] [--stage S] [--all] [--full]',
         immediate: true,
       })
     } catch (err) {
@@ -499,6 +596,17 @@ export const register: Register = on => {
   on('command.run', async ($, e, next) => {
     if (isBroadcastCommand(e.command, $.plugin.name)) return { text: await answerBroadcast($, e.args) }
     if (!isOwnCommand(e.command, $.plugin.name)) return next(e)
+    if (/(^|\s)--full(\s|$)/.test(e.args)) {
+      // the control center: every agent on the left, the chat of the one picked on the right, over the whole window
+      const args = parseArgs(e.args.replace(/(^|\s)--full(?=\s|$)/, ' '))
+      if (args.stages.length || args.isAll) {
+        stages = args.stages
+        isAll = args.isAll
+        await refresh($, true)
+      }
+      const found = args.role !== null ? findByRole(knownSnap()?.agents ?? [], args.role, stages) : null
+      return { text: await openCenter($, found ?? null) }
+    }
     const args = parseArgs(e.args)
     if (!(await hasSurface($))) return { text: await onceText($, args) }
     await syncPane($)
@@ -511,6 +619,7 @@ export const register: Register = on => {
   on('ui.close', async ($, e, next) => {
     const done = await next(e)
     if (e.id === PANE) isOpen = false
+    else chatClosed(e.id)
 
     return done
   })
@@ -561,7 +670,7 @@ export const register: Register = on => {
       view,
       cols: Math.max(20, e.props.bodyColumns), // the drawing's own floor: below 20 columns rows are cut by the surface
       rows: Math.max(8, e.props.scroll.bodyRows),
-      placement: e.props.placement,
+      placement: e.props.placement === 'inline' ? 'inline' : 'dock', // a widget or the full window draws as the dock
       shown,
       agents,
       counts: shown ? (stages.length ? countsOf(agents) : shown.counts) : null,
@@ -581,6 +690,15 @@ export const register: Register = on => {
         running: closing !== null && shown ? (shown.stages.find(st => closeTarget(shown, st).key === closing) ?? closing) : closing,
         note: closeNote,
       },
+      control: (() => {
+        const a = card?.agent
+        const key = a ? agentKey(a) : null
+        return {
+          stopArmed: key !== null && stopArmed === key,
+          busy: acting,
+          note: actNote && actNote.key === key ? { text: actNote.text, isError: actNote.isError } : null,
+        }
+      })(),
     }
     const drawn = drawPane($.ui.resolve(e), model, {
       go: next => go($, next),
@@ -593,6 +711,9 @@ export const register: Register = on => {
       open: a => void openCard($, a),
       back: () => back($),
       close: stage => pressClose($, stage),
+      send: (a, text) => sendMessage($, a, text),
+      stop: a => pressStop($, a),
+      chat: a => void openChat($, a),
       step: dir => {
         const to = dir < 0 ? edges.prev : edges.next
         if (to === null) return

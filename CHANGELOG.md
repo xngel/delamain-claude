@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Managing agents from Claude Desktop.** The agent card in the `/agent-top` pane has a message field (`agent send`:
+  into the inbox of a live agent, a resume of a finished one) and a two-press `stop`. A new chat pane per agent shows
+  its whole conversation, run by run, from the new `agent chat ROLE --json`: its brief and messages, its text, tool
+  calls that unfold into their input and output, refusals and run ends, with the same controls. A band above the
+  prompt lists the working agents and opens their chats. `/agent-top --full` opens a control center over the whole
+  window: agent cards on the left, the picked agent's chat on the right. On Windows the mod now runs the plugin's
+  Python tools through `python`, which it could not start before.
 - **Guards on the PowerShell tool.** On Windows Claude Code also runs commands through its PowerShell tool, which the
   Bash-only hooks and deny rules did not see. The lock board, the kill guard (now also `taskkill /IM`,
   `Stop-Process -Name`, `Get-Process | Stop-Process`, `wmic … delete`), the polling guard (`Start-Sleep`, sleeping

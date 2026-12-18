@@ -580,6 +580,9 @@ require an unambiguous namespace; equal numbers in different repositories remain
 - **Give every brief a turn limit and a stop condition**, and cut day-long work into pieces: a fresh agent for each, with
   a short report or handoff file between them. The turn limit is a line in the brief; Delamain does not enforce it.
 - **`agent cost [--stage S]`** lists the dollars each agent of a stage reported and their total.
+- **`agent chat ROLE [--stage S] [--json] [--limit N] [--text-cap C]`** prints an agent's conversation run by run: the
+  brief or message that started each run, its text, its tool calls with input and output, permission refusals and each
+  run's end. It only reads. `--json` is what the Desktop chat pane draws (the newest `--limit` items, 300 by default).
   `--max-budget-usd USD` (or `$AGENT_HUB_MAX_BUDGET_USD`) passes the Claude CLI's own per-run limit, kept for resumes.
   `AGENT_HUB_STAGE_BUDGET_USD` journals `@hub BUDGET-80` and `@hub BUDGET` once each when a stage's agents reach 80 %
   and 100 % of it (checked at every run end); nothing is stopped.

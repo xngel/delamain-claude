@@ -159,6 +159,18 @@ def main() -> int:
     r = run("agent-top", "--once", "--stage", "stage-a", "--width", "120", env=env, timeout=60)
     check(r.returncode == 0 and "probe" in r.stdout, "agent-top --once renders")
 
+    # 7b. the Desktop chat pane's data: each run opened by what started it (the brief, the replayed inbox, step 2's message)
+    r = run("agent", "chat", "probe", "--stage", "stage-a", "--json", env=env, timeout=60)
+    try:
+        items = json.loads(r.stdout)["items"]
+    except (ValueError, KeyError):
+        items = []
+    prompts = [i for i in items if i["kind"] == "prompt"]
+    check(r.returncode == 0 and prompts[:1] != [] and prompts[0]["source"] == "brief"
+          and any(p["source"] == "message" and "RESUMED" in p["text"] for p in prompts)
+          and sum(i["kind"] == "end" for i in items) == len(prompts),
+          "agent chat --json: brief, the resume message, the runs' ends")
+
     # 8. hooks on the PowerShell tool and Windows paths (the hook processes, fed as Claude Code feeds them)
     def hook(name, tool, tool_input, cwd=str(work)):
         event = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input, "cwd": cwd,

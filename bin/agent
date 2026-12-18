@@ -498,6 +498,34 @@ def load_meta(stage: str, role: str) -> dict:
         raise hc.Failure(f"no agent {role!r} in stage {stage} ({agent_dir(stage, role)})") from None
 
 
+def cmd_chat(a) -> int:
+    import agent_chat
+    stage = hc.check_stage(a.stage or hc.default_stage())
+    meta = load_meta(stage, a.role)
+    data = agent_chat.chat(agent_dir(stage, a.role), max(1, a.limit), max(200, a.text_cap))
+    data["alive"] = alive(meta)
+    if a.json:
+        print(json.dumps(data, ensure_ascii=False))
+        return 0
+    for it in data["items"]:
+        k = it["kind"]
+        if k == "prompt":
+            print(f"\n── run {it['run']} · {it['source']} {it.get('at') or ''}\n{it['text']}")
+        elif k == "text":
+            print(f"\n{it['text']}")
+        elif k == "tool":
+            mark = "✗" if it.get("is_error") else "▸"
+            print(f"{mark} {it['tool']}: {hc.one_line(it['input'])[:160]}")
+        elif k == "denied":
+            print(f"⛔ {it.get('tool')}: {it['text']}")
+        elif k == "end":
+            print(f"── end of run {it['run']}: {'ok' if it['ok'] else 'error'}"
+                  + (f", ${it['cost_usd']:.4f}" if it.get("cost_usd") is not None else ""))
+    if data["alive"]:
+        print("\n(running)")
+    return 0
+
+
 def save_meta(stage: str, role: str, meta: dict) -> None:
     hc.atomic_write(agent_dir(stage, role) / "meta.json", json.dumps(meta, ensure_ascii=False, indent=1) + "\n")
 
@@ -2401,6 +2429,12 @@ def main(argv: list) -> int:
     di.add_argument("--no-gh", action="store_true", help="do not ask gh / glab for open pull requests (nothing is then safe to archive)")
     pr = sub.add_parser("presets", help="role presets for --preset: name, one line, default access and task class")
     pr.add_argument("--cwd", default=".")
+    ch = sub.add_parser("chat", help="an agent's conversation run by run: prompts, its text, tool calls and output (reads only)")
+    ch.add_argument("role")
+    ch.add_argument("--stage")
+    ch.add_argument("--json", action="store_true", help="the JSON the Desktop chat pane reads")
+    ch.add_argument("--limit", type=int, default=300, help="the newest N items (default 300)")
+    ch.add_argument("--text-cap", type=int, default=4000, help="characters kept of one text (default 4000)")
     co = sub.add_parser("cost", help="dollars each agent of a stage reported, the total, the stage budget")
     co.add_argument("--stage")
     en = sub.add_parser("exit-note", help="(internal) journal an EXIT line after the agent process exits")
@@ -2412,6 +2446,7 @@ def main(argv: list) -> int:
     return {"spawn": cmd_spawn, "status": cmd_status, "send": cmd_send, "outcome": cmd_outcome, "stop": cmd_stop,
             "worktrees": cmd_worktrees, "desktop-idle": cmd_desktop_idle, "exit-note": cmd_exit_note,
             "presets": lambda a: print(presets.listing(Path(a.cwd).resolve())) or 0,
+            "chat": cmd_chat,
             "cost": lambda a: print(costs.table(hc.check_stage(a.stage or hc.default_stage()))) or 0}[a.cmd](a)
 
 

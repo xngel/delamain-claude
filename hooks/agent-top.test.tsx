@@ -1945,3 +1945,181 @@ test('a lock keeps its home and label from the CLI, and the Summary shows the la
   expect((await one.find({ key: 'lock:1' }))?.text).not.toContain('(proj)')
   await one.unmount()
 })
+
+// ---------------------------------------------------------------- the card's controls: message and stop
+
+/** Opens the pane and the card of `a`; every process.run lands in `calls`; `agent` calls answer with `answer`. */
+async function cardWithControls($: Engine, on: On, a: Row, answer: (argv: string[]) => ReturnType<typeof ran>, platform = 'macos') {
+  const clock = mock.clock(on)
+  const calls: string[][] = []
+  on('command.register', REGISTERED)
+  on('session.surfaces', () => ({ value: ['desktop'] }))
+  on('session.info', () => ({ value: { platform } }) as never)
+  on('ui.panes', () => ({ value: [] }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.toast', DONE_VOID)
+  on('ui.status', DONE_VOID)
+  on('process.run', ($, e) => {
+    const argv = [...e.argv]
+    calls.push(argv)
+    if (argv.some(x => /\/bin\/agent$/.test(x))) return answer(argv)
+    return ran(argv.includes('--agent') ? cardJson(a, []) : snapshot([a]))
+  })
+  await run($, '', 'agent-top')
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: `open:stage-a/${a.dir_name as string}` })
+  return { ui, calls, clock }
+}
+
+test('the card sends a message through agent send and shows its answer (a finished agent: resume)', async ($, on) => {
+  const a = agent({ role: 'rev', dir_name: 'rev', state: 'done', alive: false, pid: null, action: null, result: DONE })
+  const { ui, calls } = await cardWithControls($, on, a, () => ran('no process was running — session s1 resumed: pid 42\n'))
+  expect(await ui.find({ key: 'msg' })).toBeDefined()
+  expect(await ui.find({ key: 'stop' })).toBeUndefined() // nothing runs: nothing to stop
+  await ui.input({ key: 'msg', text: '-v also check the docs' })
+  const sent = calls.find(c => c.includes('send')) ?? []
+  expect(sent[0]).toMatch(/\/bin\/agent$/)
+  expect(sent.slice(1)).toEqual(['send', '--stage', 'stage-a', '--', 'rev', '-v also check the docs'])
+  expect((await ui.find({ key: 'card-actions' }))).toBeDefined()
+  expect(JSON.stringify(await ui.find({ key: 'msg-row' }) ?? {})).not.toContain('error')
+  await ui.unmount()
+})
+
+test('stop takes two presses on the same agent; the first only arms it, and it disarms after 10 s', async ($, on) => {
+  const a = agent()
+  const { ui, calls, clock } = await cardWithControls($, on, a, () => ran('worker: stopped (process group terminated), role retired\n'))
+  const stops = () => calls.filter(c => c.includes('stop'))
+  await ui.press({ key: 'stop' })
+  expect(stops()).toHaveLength(0)
+  expect((await ui.find({ key: 'stop' }))?.text).toMatch(/stop worker\? press again/)
+  await clock.advance(10001)
+  expect((await ui.find({ key: 'stop' }))?.text).toBe('stop')
+  await ui.press({ key: 'stop' })
+  await ui.press({ key: 'stop' })
+  expect(stops()).toHaveLength(1)
+  expect(stops()[0]?.slice(1)).toEqual(['stop', '--stage', 'stage-a', 'worker'])
+  await ui.unmount()
+})
+
+test('a refused action is shown on the card; native Windows runs the tools through python', async ($, on) => {
+  const a = agent()
+  const { ui, calls } = await cardWithControls($, on, a, () => ran('', 2, 'Error: no agent worker in stage stage-a\n'), 'windows')
+  expect(calls[0]?.[0]).toBe('python') // agent-top itself, too
+  expect(calls[0]?.[1]).toMatch(BIN)
+  await ui.input({ key: 'msg', text: 'hello' })
+  const sent = calls.find(c => c.includes('send')) ?? []
+  expect(sent[0]).toBe('python')
+  expect(sent[1]).toMatch(/\/bin\/agent$/)
+  const tree = JSON.stringify(await ui.find({ key: 'card-actions' }) ?? {})
+  expect(tree.length).toBeGreaterThan(2)
+  await ui.unmount()
+})
+
+// ---------------------------------------------------------------- the chat pane, the band and the control center
+
+const CHAT_JSON = (alive: boolean, extra: Row[] = []): string =>
+  JSON.stringify({
+    agent: 'worker', stage: 'stage-a', alive, truncated: 0,
+    items: [
+      { kind: 'prompt', run: 1, at: '2026-10-04T11:58:00+03:00', text: '# Build the thing\n\nRun the tests.', source: 'brief' },
+      { kind: 'tool', id: 't1', tool: 'Bash', input: 'npm test', output: '12 passing', is_error: false },
+      { kind: 'denied', tool: 'PowerShell', text: 'Permission to use PowerShell with command Remove-Item x has been denied.' },
+      { kind: 'text', text: 'All **12** tests pass.' },
+      ...extra,
+    ],
+  })
+
+async function withChat($: Engine, on: On, a: Row, chat: () => string) {
+  const clock = mock.clock(on)
+  const calls: string[][] = []
+  const opened: Row[] = []
+  on('command.register', REGISTERED)
+  on('session.surfaces', () => ({ value: ['desktop'] }))
+  on('session.info', () => ({ value: { platform: 'macos' } }) as never)
+  on('ui.panes', () => ({ value: [] }))
+  on('ui.open', ($, e) => {
+    opened.push({ ...e })
+    return { value: { isPlaced: true } }
+  })
+  on('ui.scroll', () => ({}))
+  on('ui.toast', DONE_VOID)
+  on('ui.status', DONE_VOID)
+  on('process.run', ($, e) => {
+    const argv = [...e.argv]
+    calls.push(argv)
+    if (argv.some(x => /\/bin\/agent$/.test(x))) return argv.includes('chat') ? ran(chat()) : ran('sent: into the inbox\n')
+    return ran(argv.includes('--agent') ? cardJson(a, []) : snapshot([a]))
+  })
+  await run($, '', 'agent-top')
+  return { clock, calls, opened }
+}
+
+const chatPane = (id: string) => ({ ...PANE, requestId: id, props: { ...PANE.props, title: 'worker · chat', placement: 'dock' } }) as const
+
+test('the card opens the agent chat: brief, folded tool calls that unfold, a refusal, the text; a message goes to agent send', async ($, on) => {
+  const a = agent()
+  const { calls, opened } = await withChat($, on, a, () => CHAT_JSON(true))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'open:stage-a/worker' })
+  await ui.press({ key: 'chat' })
+  const id = String(opened.find(o => String(o.id).startsWith('delamain-chat-'))?.id)
+  expect(id).toMatch(/^delamain-chat-/)
+  const chat = calls.find(c => c.includes('chat')) ?? []
+  expect(chat.slice(1)).toEqual(['chat', 'worker', '--stage', 'stage-a', '--json', '--limit', '200'])
+  const pane = await $.ui.mount({ ...chatPane(id), surface: 'desktop' })
+  const drawn = async () => JSON.stringify(await pane.drawn())
+  expect(await drawn()).toContain('Brief · run 1 · 11:58')
+  expect(await drawn()).toContain('npm test')
+  expect(await drawn()).not.toContain('12 passing') // folded
+  await pane.press({ key: 'tool:t1' })
+  expect(await drawn()).toContain('12 passing')
+  expect(await drawn()).toContain('PowerShell refused')
+  expect(await drawn()).toContain('All **12** tests pass.')
+  await pane.input({ key: 'msg', text: 'also lint' })
+  const sent = calls.find(c => c.includes('send')) ?? []
+  expect(sent.slice(1)).toEqual(['send', '--stage', 'stage-a', '--', 'worker', 'also lint'])
+  await pane.unmount()
+  await ui.unmount()
+})
+
+for (const alive of [true, false]) {
+  test(`the chat polls every tick while the agent works, every fifth once it has finished (alive: ${alive})`, async ($, on) => {
+    const a = agent(alive ? {} : { state: 'done', alive: false, pid: null, action: null, result: DONE })
+    const { clock, calls } = await withChat($, on, a, () => CHAT_JSON(alive))
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    await ui.press({ key: 'open:stage-a/worker' })
+    await ui.press({ key: 'chat' })
+    const before = calls.filter(c => c.includes('chat')).length
+    await clock.advance(10_100)
+    const polled = calls.filter(c => c.includes('chat')).length - before
+    expect(polled).toBeGreaterThanOrEqual(alive ? 4 : 1)
+    expect(polled).toBeLessThanOrEqual(alive ? 6 : 1)
+    await ui.unmount()
+  })
+}
+
+test('the band above the prompt lists working agents and opens a chat; hide keeps it away; none live, no band', async ($, on) => {
+  const a = agent()
+  const { opened } = await withChat($, on, a, () => CHAT_JSON(true))
+  const band = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', component: 'AbovePrompt', props: { hasSurvey: false, isCollapsed: false, isWorking: false } } as never)
+  expect(JSON.stringify(await band.drawn())).toContain('1 working')
+  await band.press({ key: 'band:stage-a/worker' })
+  expect(opened.some(o => String(o.id).startsWith('delamain-chat-'))).toBe(true)
+  await band.press({ key: 'band:hide' })
+  expect(JSON.stringify(await band.drawn())).not.toContain('1 working')
+  await band.unmount()
+})
+
+test('/agent-top --full opens the control center over the whole window: cards on the left, the picked chat on the right', async ($, on) => {
+  const a = agent()
+  const { opened } = await withChat($, on, a, () => CHAT_JSON(true))
+  await run($, '--full', 'agent-top')
+  const center = opened.find(o => o.id === 'delamain-center')
+  expect(center?.placement).toBe('full')
+  const pane = await $.ui.mount({ ...PANE, requestId: 'delamain-center', props: { ...PANE.props, placement: 'full', bodyColumns: 160 }, surface: 'desktop' })
+  const drawn = JSON.stringify(await pane.drawn())
+  expect(drawn).toContain('1 working')
+  expect(drawn).toContain('Build the thing')
+  expect(drawn).toContain('Brief · run 1')
+  await pane.unmount()
+})
