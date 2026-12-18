@@ -2299,7 +2299,7 @@ test('the control center asks agent-top for --stats while it is open, and only t
   expect(calls.some(c => c.includes('--stats'))).toBe(true)
 })
 
-test('the control center scrolls in two columns of its own: each a clipped view from its row, the window held', async ($, on) => {
+test('the control center: the list a paged column of the window height, the dashboard beside it in the pane\'s own scrolling', async ($, on) => {
   mock.clock(on)
   const many = Array.from({ length: 130 }, (_, i) => agent({ role: `a${i}`, dir_name: `a${i}` }))
   on('command.register', REGISTERED)
@@ -2315,14 +2315,16 @@ test('the control center scrolls in two columns of its own: each a clipped view 
   const pane = await $.ui.mount({ ...PANE, requestId: 'delamain-center', props: { ...PANE.props, placement: 'full', bodyColumns: 160, scroll: { offset: 0, bodyRows: 30 } }, surface: 'desktop' })
   const tree = await pane.drawn()
   const d = JSON.stringify(tree)
-  expect(d).toContain('"key":"center","flexDirection":"row","gap":"md","height":30,"overflow":"hidden"') // the pane's height: nothing for the wheel
-  expect(d).not.toContain('center:above')
+  // the list: a column of the pane's height, a clipped view turned by ▲ ▼
+  expect(d).toContain('"key":"list","flexDirection":"column","height":30,"overflow":"hidden"')
   expect(d).toContain('"key":"list:body","position":"absolute","top":0')
-  expect(d).toContain('"key":"right:body","position":"absolute","top":0')
-  expect((d.match(/"key":"pick:/g) ?? []).length).toBe(100) // a chunk of the list, no button
+  expect((d.match(/"key":"pick:/g) ?? []).length).toBe(100) // a chunk of the list
   expect(d).toContain('100 of 130 · scroll down for the next 30')
-  expect(d).toContain('top · ▼ for more') // both columns are taller than the pane
-  // the estimate the scroll limits come from: the dashboard and the list run well past 30 rows, not past 1000
+  expect(d).toContain('top · ▼ for more')
+  // the dashboard beside it: as long as it is, in the flow, for the pane's own scrolling
+  expect(d).toContain('"key":"right","flexDirection":"column","flexGrow":1')
+  expect(d).not.toContain('right:body')
+  expect(d).not.toContain('right:down')
   const find = (n: unknown, key: string): unknown => {
     if (!n || typeof n !== 'object') return undefined
     const x = n as { props?: { key?: string }; children?: unknown[] }
@@ -2330,36 +2332,26 @@ test('the control center scrolls in two columns of its own: each a clipped view 
     for (const c of x.children ?? []) { const f = find(c, key); if (f) return f }
     return undefined
   }
-  const rightRows = rowsOf(find(tree, 'right:body'), 130)
-  const listRows = rowsOf(find(tree, 'list:body'), 27)
-  expect(rightRows).toBeGreaterThan(60)
-  expect(rightRows).toBeLessThan(1000)
-  expect(listRows).toBeGreaterThan(200) // 100 agents, two lines and a gap each
-  // ▲ ▼ page each side by itself, for a touchpad or a surface that keeps the wheel
-  await pane.press({ key: 'right:down' })
-  let p = JSON.stringify(await pane.drawn())
-  expect(p).toContain('"key":"right:body","position":"absolute","top":-22')
-  expect(p).toContain('"key":"list:body","position":"absolute","top":0')
+  expect(rowsOf(find(tree, 'list:body'), 27)).toBeGreaterThan(200) // 100 agents, two lines and a gap each: ▼ has room
   await pane.press({ key: 'list:down' })
   await pane.press({ key: 'list:down' })
-  await pane.press({ key: 'right:up' })
-  p = JSON.stringify(await pane.drawn())
-  expect(p).toContain('"key":"list:body","position":"absolute","top":-44')
-  expect(p).toContain('"key":"right:body","position":"absolute","top":0')
+  expect(JSON.stringify(await pane.drawn())).toContain('"key":"list:body","position":"absolute","top":-44')
   await pane.press({ key: 'pick:stage-a/a3' })
   expect(JSON.stringify(await pane.drawn())).toContain('Chat · a3')
   await pane.unmount()
+  // the list follows the window: drawn from the row the window shows first
+  expect(d).toContain('"key":"list:follow","position":"absolute","top":0')
+  const down = await $.ui.mount({ ...PANE, requestId: 'delamain-center', props: { ...PANE.props, placement: 'full', bodyColumns: 160, scroll: { offset: 57, bodyRows: 30 } }, surface: 'desktop' })
+  expect(JSON.stringify(await down.drawn())).toContain('"key":"list:follow","position":"absolute","top":57')
+  await down.unmount()
 })
 
-test('▲ ▼ turn a column a screen at a time, within its limits; ▼ near the list end draws the next chunk', () => {
-  const st = { listOff: 0, rightOff: 0, listMax: 50, rightMax: 80, listLimit: 100, rows: 30 }
-  expect(pageStep(st, 'list', 1, 130)).toMatchObject({ listOff: 22, rightOff: 0 }) // a screen less 8 rows
-  expect(pageStep(st, 'right', 1, 130)).toMatchObject({ listOff: 0, rightOff: 22 })
-  expect(pageStep(st, 'right', -1, 130).rightOff).toBe(0) // not above the top
-  expect(pageStep({ ...st, rightOff: 70 }, 'right', 1, 130).rightOff).toBe(80) // nor past the end
-  expect(pageStep({ ...st, listOff: 30 }, 'list', 1, 130)).toMatchObject({ listOff: 50, listLimit: 200 }) // near the end: the next chunk
-  expect(pageStep({ ...st, listOff: 30 }, 'list', 1, 100).listLimit).toBe(100) // all drawn already
-  expect(pageStep(st, 'list', 1, 130).listLimit).toBe(100)
+test('▲ ▼ turn the list a screen at a time, within its limits; ▼ near its end draws the next chunk', () => {
+  const st = { listOff: 0, listMax: 50, listLimit: 100, rows: 30 }
+  expect(pageStep(st, 1, 130)).toMatchObject({ listOff: 22, listLimit: 100 }) // a screen less 8 rows
+  expect(pageStep(st, -1, 130).listOff).toBe(0) // not above the top
+  expect(pageStep({ ...st, listOff: 30 }, 1, 130)).toMatchObject({ listOff: 50, listLimit: 200 }) // near the end: the next chunk
+  expect(pageStep({ ...st, listOff: 30 }, 1, 100).listLimit).toBe(100) // all drawn already
 })
 
 test('the charts keep their height through a redraw', async ($, on) => {

@@ -67,9 +67,8 @@ let centerTab: 'dashboard' | 'chat' = 'dashboard' // what the control center's r
 // terminal scrolls a pane's tree only as a whole, and measures charts short), the wheel moves the column under the
 // pointer, and each column draws its content from that row, clipped to the pane.
 let listOff = 0 // rows the agent list is scrolled down
-let rightOff = 0 // rows the dashboard or chat is scrolled down
 let listMax = 0 // the furthest each can go, from the last drawing's estimate of its height
-let rightMax = 0
+let centerOffset = 0 // the row the pane's window shows first: where the list is drawn
 let centerCols = 160 // the pane's width in cells and rows, as last drawn
 let centerRows = 40
 const memos = new Map<string, { deps: unknown[]; value: unknown }>()
@@ -494,7 +493,7 @@ function pick($: Api, a: Agent): void {
   centerPick = agentKey(a)
   centerTab = 'chat'
   const c = chatOf(a)
-  rightOff = Number.MAX_SAFE_INTEGER // the chat opens at its latest lines (the drawing clamps it)
+  void $.ui.scroll({ in: CENTER, to: 'start' }).catch(() => undefined) // the chat's head and the list in view
   $.ui.invalidate('ui.render')
   void fetchChat($, c)
 }
@@ -623,7 +622,7 @@ function drawCenter($: Api, els: Els, s: Snapshot | null, isRich: boolean, isDes
   const tab = centerTab === 'chat' && a ? 'chat' : 'dashboard'
   const setTab = (t: 'dashboard' | 'chat'): void => {
     centerTab = t
-    rightOff = t === 'chat' ? Number.MAX_SAFE_INTEGER : 0
+    void $.ui.scroll({ in: CENTER, to: 'start' }).catch(() => undefined)
     $.ui.invalidate('ui.render')
   }
   const tabs = el(els, 'Box', { key: 'tabs', gap: 'sm', alignItems: 'center', flexShrink: 0 },
@@ -634,49 +633,46 @@ function drawCenter($: Api, els: Els, s: Snapshot | null, isRich: boolean, isDes
     : [s ? memo('dash', [s, isDesktop], () => drawDashboard($, els, s, isDesktop)) : T(els, 'loading the agents…', { key: 'hint', dimColor: true })]
   const list = memo('list', [s, centerPick, listLimit], () => centerList($, els, s))
   const listCols = listColsOf(centerCols)
-  const rightCols = Math.max(20, centerCols - listCols - 2)
   // the view under each head: the pane less the head (and the gap under it)
   listMax = Math.max(0, Math.ceil(memo('listRows', [list, listCols], () => rowsOf(list, listCols)) * 1.1) - (centerRows - 3))
-  rightMax = Math.max(0, Math.ceil(memo('rightRows', [body[0], body.length, rightCols], () => rowsOf(body, rightCols)) * 1.1) - (centerRows - 4))
   listOff = Math.min(Math.max(0, listOff), listMax)
-  rightOff = Math.min(Math.max(0, rightOff), rightMax)
-  const page = (side: 'list' | 'right', dir: 1 | -1): void => {
-    const st = pageStep({ listOff, rightOff, listMax, rightMax, listLimit, rows: centerRows }, side, dir, s?.agents.length ?? 0)
+  const page = (dir: 1 | -1): void => {
+    const st = pageStep({ listOff, listMax, listLimit, rows: centerRows }, dir, s?.agents.length ?? 0)
     listOff = st.listOff
-    rightOff = st.rightOff
     listLimit = st.listLimit
     $.ui.invalidate('ui.render')
   }
-  const pager = (side: 'list' | 'right', off: number, max: number): unknown =>
+  const pager = (side: 'list', off: number, max: number): unknown =>
     max
       ? el(els, 'Box', { key: `${side}:pager`, gap: 'xs', alignItems: 'center' },
-          el(els, 'Button', { key: `${side}:up`, label: '▲', variant: 'secondary', dimColor: off <= 0, onPress: () => page(side, -1) }),
-          el(els, 'Button', { key: `${side}:down`, label: '▼', variant: 'secondary', dimColor: off >= max, onPress: () => page(side, 1) }),
+          el(els, 'Button', { key: `${side}:up`, label: '▲', variant: 'secondary', dimColor: off <= 0, onPress: () => page(-1) }),
+          el(els, 'Button', { key: `${side}:down`, label: '▼', variant: 'secondary', dimColor: off >= max, onPress: () => page(1) }),
           T(els, where(off, max), { key: `${side}:pos`, dimColor: true, size: 'caption' }))
       : null
   const where = (off: number, max: number): string => (max ? (off <= 0 ? 'top · ▼ for more' : off >= max ? 'end' : `${Math.round((100 * off) / max)}%`) : '')
   const head = el(els, 'Box', { key: 'list:head', flexDirection: 'column', flexShrink: 0 },
     T(els, s ? `● ${s.counts.live} ✓ ${s.counts.done} ✗ ${s.counts.error + s.counts.dead} · ${s.agents.length} agents` : 'loading…', { key: 'sum', bold: true, wrap: 'truncate-end' }),
     pager('list', listOff, listMax))
-  const right = el(els, 'Box', { key: 'right:head', alignItems: 'center', gap: 'sm', flexShrink: 0 }, tabs, pager('right', rightOff, rightMax))
-  // The pane's height, no more: the window has nothing to scroll, so the wheel moves nothing (a column moved by the
-  // wheel jerked on the desktop, a row and a redraw at a time); ▲ ▼ turn each column's pages.
-  return el(els, 'Box', { key: 'center', flexDirection: 'row', gap: 'md', height: centerRows, overflow: 'hidden' },
-    column(els, 'list', { width: '17%', minWidth: LIST_MIN_COLS, flexShrink: 0 }, head, list, listOff),
-    column(els, 'right', { flexGrow: 1, flexShrink: 1 }, right, body, rightOff))
+  // The list is a column of the window's height, turned by ▲ ▼; the dashboard or chat beside it is as long as it is
+  // and the pane scrolls it under the wheel as the surface scrolls any pane. The list follows the window: it is drawn
+  // from the row the window shows first, so it comes back into place a redraw after each move.
+  return el(els, 'Box', { key: 'center', flexDirection: 'row', gap: 'md' },
+    el(els, 'Box', { key: 'list:lane', width: '17%', minWidth: LIST_MIN_COLS, flexShrink: 0, position: 'relative' },
+      el(els, 'Box', { key: 'list:follow', position: 'absolute', top: centerOffset, left: 0, right: 0 },
+        column(els, 'list', { flexGrow: 1 }, head, list, listOff))),
+    el(els, 'Box', { key: 'right', flexDirection: 'column', flexGrow: 1, flexShrink: 1, gap: 'sm' }, tabs, ...body, el(els, 'Box', { key: 'right:end', height: 2 })))
 }
 
 const listColsOf = (cols: number): number => Math.max(LIST_MIN_COLS, Math.floor(cols * 0.17))
 
-export type CenterPages = { listOff: number; rightOff: number; listMax: number; rightMax: number; listLimit: number; rows: number }
+export type CenterPages = { listOff: number; listMax: number; listLimit: number; rows: number }
 
 /**
- * A press of ▲ or ▼ in a column's head: that column moves a screen less three rows (the last ones stay in view),
- * within its limits; ▼ near the list's end draws its next chunk of agents.
+ * A press of ▲ or ▼ in the list's head: it moves a screen less eight rows (the last ones stay in view), within its
+ * limits; ▼ near its end draws the next chunk of agents.
  */
-export function pageStep(st: CenterPages, side: 'list' | 'right', dir: 1 | -1, total: number): CenterPages {
+export function pageStep(st: CenterPages, dir: 1 | -1, total: number): CenterPages {
   const by = dir * Math.max(4, st.rows - 8)
-  if (side === 'right') return { ...st, rightOff: Math.max(0, Math.min(st.rightOff + by, st.rightMax)) }
   const listOff = Math.max(0, Math.min(st.listOff + by, st.listMax))
   const more = dir > 0 && st.listLimit < total && listOff >= st.listMax - st.rows / 2
   return { ...st, listOff, listLimit: more ? st.listLimit + LIST_CHUNK : st.listLimit }
@@ -696,6 +692,7 @@ export function registerChat(on: On, d: ChatDeps): void {
     const els = $.ui.resolve(e) as unknown as Els
     if (e.requestId === CENTER) {
       try {
+        centerOffset = Math.max(0, e.props.scroll?.offset ?? 0)
         centerCols = e.props.bodyColumns ?? centerCols
         centerRows = Math.max(12, e.props.scroll?.bodyRows ?? e.viewport?.rows ?? centerRows)
         return drawCenter($, els, d.snapshot(), isRich, e.surface === 'desktop') as never

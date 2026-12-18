@@ -77,10 +77,10 @@ Desktop Code tab:
   opens its chat, `⤢` opens the control center, `hide` hides the band until the set of working agents changes.
 - **`/agent-top --full`, or the `full` button left of the `agents` counts in the prompt footer, opens the control center** over the whole window (the Code tab's expanded view; the terminal's
   full seat). On the left, a narrow list of every agent, as tall as it needs (two lines each: state, role, age; what
-  it does now), the first 100, the next 100 added as it scrolls to its end; on the right, two tabs. Each side pages by itself
-  with `▲` / `▼` in its head, a screen at a time (the list's head and the tabs stay put); the center is the window's
-  height, so the wheel moves nothing (a plugin's own wheel scrolling jerks on the desktop). A picked agent's chat
-  opens at its latest lines. The dashboard's head also says when the mod started and how long its first agent list
+  it does now), the first 100, the next 100 added as it scrolls to its end; on the right, two tabs. The list is a column of
+  the window's height, turned a screen at a time by `▲` / `▼` in its head; the dashboard or chat beside it scrolls
+  with the pane, under the wheel or a touchpad (the list follows the window, put back in place a redraw after each
+  move: the surface has no fixed position for a plugin's element). A pick or a tab brings the top back in view. The dashboard's head also says when the mod started and how long its first agent list
   took. **Dashboard**: tiles (working and quiet, done with the success rate, failed,
   spend, turns, context in use, owner questions, locks, stages and idle ones, the median run, whether the plan window
   lasts to its reset at the current pace, resumes, the last 24 h of spend, the Claude 5 h window);
