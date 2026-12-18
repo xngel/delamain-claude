@@ -141,6 +141,9 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import hubcore as hc  # noqa: E402
 import procs  # noqa: E402
+import access  # noqa: E402
+import costs  # noqa: E402
+import presets  # noqa: E402
 import agy_worker
 import engines  # noqa: E402
 import model_catalog  # noqa: E402
@@ -922,6 +925,9 @@ def claude_argv(meta: dict, resume: bool) -> list:
         argv += ["--effort", meta["effort"]]
     argv += ["--output-format", "stream-json", "--verbose",
              "--permission-mode", meta.get("permission_mode") or DEFAULT_PERMISSION_MODE]
+    argv += access.claude_args(meta.get("access") or "full")  # before --mcp-config: one value, then a flag
+    if meta.get("max_budget_usd"):
+        argv += ["--max-budget-usd", f"{meta['max_budget_usd']:g}"]
     argv += mcp_args(meta)  # before --add-dir: --mcp-config takes several values too
     argv += hc.add_dir_args(meta["cwd"])  # before -n / -p: --add-dir takes several values
     if not resume:
@@ -984,8 +990,21 @@ def cmd_spawn(a) -> int:
         raise hc.UsageError(f"--cwd {cwd}: no such directory")
     # Settings come from the agent's repository (its .agent-hub/config.json), not from the caller's.
     engine = engines.selected(a.engine, cwd)
+    preset_body = None
+    if a.preset:  # the role's own defaults fill only what the hub left open
+        pmeta, preset_body, _ = presets.load(a.preset, cwd)
+        if not a.access and pmeta.get("access") in access.LEVELS:
+            a.access = pmeta["access"]
+        if not a.task_class and pmeta.get("task_class") in outcomes.CLASSES:
+            a.task_class = pmeta["task_class"]
     if engine == "claude" and not a.model:
-        raise hc.UsageError("--model is required for Claude")
+        if a.task_class != "mechanical":
+            raise hc.UsageError("--model is required for Claude (only --task-class mechanical has a default: "
+                                "$AGENT_HUB_CHEAP_MODEL, else haiku)")
+        a.model = hc.setting("AGENT_HUB_CHEAP_MODEL", cwd=cwd) or "haiku"
+        a.effort = a.effort or hc.setting("AGENT_HUB_CHEAP_EFFORT", cwd=cwd) or "low"
+        print(f"mechanical task without --model: the cheap tier, {a.model}/{a.effort} (AGENT_HUB_CHEAP_MODEL, "
+              "AGENT_HUB_CHEAP_EFFORT)")
     given_model = a.model or (hc.setting("AGENT_HUB_CODEX_DEFAULT_MODEL", cwd=cwd) if engine == "codex" else None)
     problem = None
     if given_model and engine != "agy":
@@ -1029,6 +1048,29 @@ def cmd_spawn(a) -> int:
     mcp = mcp_choice(a.mcp, cwd) if engine == "claude" else None  # before pace_advice, which may journal
     agy_path, lock_warning = None, ""
     pmode = a.permission_mode or hc.setting("AGENT_HUB_PERMISSION_MODE", cwd=cwd) or DEFAULT_PERMISSION_MODE
+    level = a.access or hc.setting("AGENT_HUB_ACCESS", cwd=cwd) or access.DEFAULT_LEVEL
+    approval = a.approval or hc.setting("AGENT_HUB_APPROVAL", cwd=cwd) or access.DEFAULT_APPROVAL
+    try:
+        access.check(level, approval)
+    except ValueError as e:
+        raise hc.UsageError(f"AGENT_HUB_ACCESS / AGENT_HUB_APPROVAL: {e}") from None
+    if level != "full":
+        if a.permission_mode:
+            raise hc.UsageError("--access below full sets the agent's permissions itself: drop --permission-mode")
+        if engine == "agy":
+            raise hc.UsageError("agy runs only with --access full (it needs bypassPermissions)")
+        if engine == "codex":
+            if a.sandbox or a.sandbox_policy:
+                raise hc.UsageError("--access below full chooses the Codex sandbox: drop --sandbox / --sandbox-policy")
+            a.sandbox = access.codex_sandbox(level)
+    budget = a.max_budget_usd
+    if budget is None and hc.setting("AGENT_HUB_MAX_BUDGET_USD", cwd=cwd):
+        try:
+            budget = float(hc.setting("AGENT_HUB_MAX_BUDGET_USD", cwd=cwd))
+        except ValueError:
+            raise hc.UsageError("AGENT_HUB_MAX_BUDGET_USD: a number of dollars") from None
+    if budget is not None and (budget <= 0 or engine != "claude"):
+        raise hc.UsageError("--max-budget-usd: a positive amount, Claude engine only")
     sandbox = None
     policy = None
     if engine == "codex":
@@ -1094,7 +1136,9 @@ def cmd_spawn(a) -> int:
     if a.dry_run:
         request = f", asked for {given}" if engine != "claude" and given != a.model else ""
         print(f"dry run: {a.role} would start on {engine} ({a.model or 'CLI default'}/{effort}{request}) in {cwd}"
-              f"{', MCP ' + mcp_text(mcp) if mcp and mcp != MCP_DEFAULT else ''}; nothing was started or written")
+              f", access {level}" + (f"/{approval}" if level != "full" else "")
+              + (f", budget ${budget:g} per run" if budget else "")
+              + f"{', MCP ' + mcp_text(mcp) if mcp and mcp != MCP_DEFAULT else ''}; nothing was started or written")
         return 0
     d = agent_dir(stage, a.role)
     if (d / "meta.json").exists():
@@ -1143,6 +1187,11 @@ def cmd_spawn(a) -> int:
                                    "task_kind": "explicit" if a.task_kind else "legacy_inference",
                                    "change_class": "explicit" if a.change_class != "unknown" else "missing"})
     meta["engine"] = engine
+    meta.update(access=level, approval=approval)
+    if a.preset:
+        meta["preset"] = a.preset
+    if budget:
+        meta["max_budget_usd"] = budget
     telemetry(outcomes.start_task, hc.root() / stage, meta)
     if mcp:
         meta["mcp"] = mcp
@@ -1169,8 +1218,9 @@ def cmd_spawn(a) -> int:
         meta["worktree"] = wt
     if wt:
         prepare_worktree(stage, tag, meta, wt_common, wt_prepared, prep_timeout, a.no_prepare, d)
-    prompt = brief.read_text(encoding="utf-8") + footer(stage, cwd, review=is_review_role(meta), engine=engine, role=a.role, tag=tag, report=report,
+    prompt = (preset_body + "\n## Task\n\n" if preset_body else "") + brief.read_text(encoding="utf-8") + footer(stage, cwd, review=is_review_role(meta), engine=engine, role=a.role, tag=tag, report=report,
                                                        inbox=d / "inbox.md")
+    prompt += access.brief_section(level, approval, stage, a.role)
     if meta.get("sandbox_git_roots"):
         prompt += "\n" + engines.WORKTREE_SANDBOX_NOTE + "\n"
     if wt and wt.get("slot"):
@@ -1206,6 +1256,8 @@ def cmd_spawn(a) -> int:
                                + (f", worktree {wt['path']} ({wt['branch']}){slot_text(wt)}" if wt else "")
                                + (f", MCP {mcp_text(mcp)}" if mcp and mcp != MCP_DEFAULT else "")
                                + (f", reason: {reason}" if reason else "")
+                               + (f", access {level}/{approval}" if level != "full" else "")
+                               + (f", budget ${budget:g}/run" if budget else "")
                                + (f", {lock_warning}" if lock_warning else "")
                                + (f", {pace_note}" if pace_note else ""))
     print(f"started {a.role}: pid {pid}, session {meta['session_id']}\nlog {d / 'log.jsonl'}\n{line}")
@@ -1889,6 +1941,13 @@ def cmd_exit_note(a) -> int:
                 return 0  # a stale wrapper must not report, close or replay a newer task/run
             return note_exit(a)
     finally:
+        try:  # the stage budget is checked once per run end: a warning, never a stop
+            stage_now = hc.check_stage(a.stage or hc.default_stage())
+            line = costs.budget_check(stage_now)
+            if line:
+                hc.journal_append(stage_now, "budget", line)
+        except (OSError, ValueError, hc.Failure, hc.UsageError):
+            pass
         try:
             current = load_meta(hc.check_stage(a.stage or hc.default_stage()), a.role)
             if not os.environ.get("AGENT_RUN_ID") or (current.get("runs") and os.environ["AGENT_RUN_ID"] == current["runs"][-1]["id"]):
@@ -2249,6 +2308,19 @@ def main(argv: list) -> int:
                    "agy: neon | carbon | hydrogen plus --effort, or a full id from agy models")
     s.add_argument("--effort", choices=tuple(dict.fromkeys(EFFORTS + engines.CODEX_EFFORTS)), help="default: $AGENT_HUB_EFFORT_DEFAULTS for the model, else $AGENT_HUB_DEFAULT_EFFORT, else high")
     s.add_argument("--permission-mode", help=f"default: $AGENT_HUB_PERMISSION_MODE or {DEFAULT_PERMISSION_MODE}")
+    s.add_argument("--access", choices=access.LEVELS,
+                   help="what the agent may do without the owner (bin/access.py): read | write | manage | full; "
+                        "default: $AGENT_HUB_ACCESS, else full")
+    s.add_argument("--approval", choices=access.APPROVALS,
+                   help="below full, what the agent does when it needs a denied action: ask (register an owner "
+                        "question, journal BLOCKED) or auto (skip it, list it in the report); default: "
+                        "$AGENT_HUB_APPROVAL, else ask")
+    s.add_argument("--max-budget-usd", type=float, metavar="USD",
+                   help="Claude: the CLI stops a run that spends more than this (per run; resumes get the same "
+                        "limit); default: $AGENT_HUB_MAX_BUDGET_USD, else none")
+    s.add_argument("--preset", metavar="NAME", help="a role from `agent presets` (tester, security, migration, docs, "
+                   "deps, mechanical, or the project's own): its text goes before the brief, its access and task "
+                   "class fill what is not given")
     s.add_argument("--brief", required=True)
     s.add_argument("--mcp", metavar="inherit|none|FILE[,FILE]",
                    help="Claude: the MCP servers of the agent — inherit (the user's config, plugins and claude.ai "
@@ -2327,6 +2399,10 @@ def main(argv: list) -> int:
     di.add_argument("--json", action="store_true", help="the same report as JSON")
     di.add_argument("--ids", action="store_true", help="only the Desktop ids that are safe to archive, one per line")
     di.add_argument("--no-gh", action="store_true", help="do not ask gh / glab for open pull requests (nothing is then safe to archive)")
+    pr = sub.add_parser("presets", help="role presets for --preset: name, one line, default access and task class")
+    pr.add_argument("--cwd", default=".")
+    co = sub.add_parser("cost", help="dollars each agent of a stage reported, the total, the stage budget")
+    co.add_argument("--stage")
     en = sub.add_parser("exit-note", help="(internal) journal an EXIT line after the agent process exits")
     en.add_argument("role")
     en.add_argument("--stage")
@@ -2334,7 +2410,9 @@ def main(argv: list) -> int:
     a = parse_send(argv) if argv[:1] == ["send"] and not {"-h", "--help"} & set(argv[:argv.index("--")] if "--" in argv else argv) \
         else p.parse_args(argv)
     return {"spawn": cmd_spawn, "status": cmd_status, "send": cmd_send, "outcome": cmd_outcome, "stop": cmd_stop,
-            "worktrees": cmd_worktrees, "desktop-idle": cmd_desktop_idle, "exit-note": cmd_exit_note}[a.cmd](a)
+            "worktrees": cmd_worktrees, "desktop-idle": cmd_desktop_idle, "exit-note": cmd_exit_note,
+            "presets": lambda a: print(presets.listing(Path(a.cwd).resolve())) or 0,
+            "cost": lambda a: print(costs.table(hc.check_stage(a.stage or hc.default_stage()))) or 0}[a.cmd](a)
 
 
 if __name__ == "__main__":

@@ -128,7 +128,34 @@ def main() -> int:
     out, _ = waiter.communicate(timeout=60)
     check(waiter.returncode == 0 and "DONE task 1" in out, "jwait delivers the new line")
 
-    # 6. agent-top text picture
+    # 6. owner controls: access, preset, cheap tier, cost, recall, doctor, notifications (logged)
+    argv_log = work / "argv.log"
+    r = run("agent", "spawn", "--role", "acc", "--cwd", str(work), "--model", "haiku", "--brief", str(work / "b.md"),
+            "--access", "write", "--max-budget-usd", "2",
+            env={**env, "FAKE_HOLD": "1", "FAKE_CLAUDE_RESULT_EXTRA": '{"total_cost_usd": 0.42}'})
+    wait_dead("acc")
+    last = argv_log.read_text(encoding="utf-8").splitlines()[-1]
+    check(r.returncode == 0 and "Bash(git push:*)" in last and "--max-budget-usd 2" in last,
+          "--access write / --max-budget-usd reach the CLI")
+    time.sleep(0.5)
+    check("$0.42" in run("agent", "cost", env=env).stdout, "agent cost shows the reported dollars")
+    r = run("agent", "spawn", "--role", "mech", "--cwd", str(work), "--brief", str(work / "b.md"), "--preset",
+            "mechanical", env={**env, "FAKE_HOLD": "1"})
+    wait_dead("mech")
+    last = argv_log.read_text(encoding="utf-8").splitlines()[-1]
+    check(r.returncode == 0 and "--model haiku --effort low" in last, "preset mechanical without --model: haiku/low")
+    r = run("hub", "recall", "CANCELLED", "long", env=env)
+    check(r.returncode == 0 and "journal-" in r.stdout, "hub recall finds a journal line")
+    r = run("hub", "doctor", env=env, timeout=120)
+    check(r.returncode == 0 and "OK   recall" in r.stdout, "hub doctor passes")
+    nlog = tmp / "notify.log"
+    run("jlog", "--stage", "stage-a", "--tag", "w", "BLOCKED w: needs owner approval", env={**env, "AGENT_HUB_NOTIFY_LOG": str(nlog)})
+    end = time.monotonic() + 10
+    while not nlog.exists() and time.monotonic() < end:
+        time.sleep(0.25)
+    check(nlog.exists() and "BLOCKED w" in nlog.read_text(encoding="utf-8"), "BLOCKED line notifies (logged)")
+
+    # 7. agent-top text picture
     r = run("agent-top", "--once", "--stage", "stage-a", "--width", "120", env=env, timeout=60)
     check(r.returncode == 0 and "probe" in r.stdout, "agent-top --once renders")
     print("OK" if not failed else "FAILED")

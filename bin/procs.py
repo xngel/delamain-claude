@@ -139,6 +139,41 @@ if WINDOWS:
         finally:
             _k32.CloseHandle(h)
 
+    class _FILETIME(ctypes.Structure):
+        _fields_ = [("lo", wintypes.DWORD), ("hi", wintypes.DWORD)]
+
+    _k32.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(_FILETIME),) * 4
+
+    def _win_start(pid: int) -> Optional[float]:
+        h, _err = _open(pid)
+        if not h:
+            return None
+        try:
+            created, t2, t3, t4 = _FILETIME(), _FILETIME(), _FILETIME(), _FILETIME()
+            if not _k32.GetProcessTimes(h, ctypes.byref(created), ctypes.byref(t2), ctypes.byref(t3), ctypes.byref(t4)):
+                return None
+            ticks = (created.hi << 32) | created.lo  # 100 ns since 1601-01-01 UTC
+            return ticks / 1e7 - 11644473600.0
+        finally:
+            _k32.CloseHandle(h)
+
+    def _win_rows() -> list:
+        """(pid, ppid, exe name) of every process."""
+        snap = _k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+        if not snap or snap == wintypes.HANDLE(-1).value:
+            return []
+        out = []
+        try:
+            entry = _PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(entry)
+            ok = _k32.Process32FirstW(snap, ctypes.byref(entry))
+            while ok:
+                out.append((int(entry.th32ProcessID), int(entry.th32ParentProcessID), entry.szExeFile))
+                ok = _k32.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            _k32.CloseHandle(snap)
+        return out
+
     def _win_pids() -> list:
         snap = _k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
         if not snap or snap == wintypes.HANDLE(-1).value:
@@ -295,6 +330,16 @@ def process_table() -> Optional[dict]:
         if text:
             out[pid] = text.replace("\r", " ").replace("\n", " ")
     return out or None
+
+
+def start_time(pid: int) -> Optional[float]:
+    """Windows: the process's creation time (epoch seconds), stable for its life; None when unknown."""
+    return _win_start(pid) if WINDOWS else None
+
+
+def process_rows() -> list:
+    """Windows: (pid, ppid, exe name) of every process; [] elsewhere (callers use `ps`)."""
+    return _win_rows() if WINDOWS else []
 
 
 def stop_signals() -> tuple:

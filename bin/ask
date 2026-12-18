@@ -401,6 +401,13 @@ def cmd_add(args, kind_letter: str) -> int:
     print(new_id)
     if not args.print_id:
         print(journal_line(new_id, "recorded", when, args.text))
+    if kind_letter == "Q":
+        try:
+            import notify
+            notify.notify(f"Delamain · {stage}: owner question {new_id}", one_line(args.text)[:400]
+                          + (f" (blocks: {one_line(args.blocks)})" if args.blocks else ""))
+        except Exception:
+            pass
     return 0
 
 

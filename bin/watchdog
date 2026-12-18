@@ -76,6 +76,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import hubcore as hc  # noqa: E402
 import procs  # noqa: E402
+import notify as owner_notify  # noqa: E402
 import autopilot  # noqa: E402
 import quota_reset  # noqa: E402
 import session_effort  # noqa: E402
@@ -372,7 +373,22 @@ def remote_notifier(message: str):
 def notify(message: str, dry: bool) -> list:
     """Send `message` through every channel; [(channel, ok, detail)]. A dry run sends nothing."""
     out = []
-    for chan in (local_notifier(message), remote_notifier(message)):
+    # bin/notify.py's channels: the Windows toast (no osascript / notify-send there) and Telegram (AGENT_HUB_NOTIFY)
+    senders = []
+    if procs.WINDOWS and flag("AGENT_HUB_NOTIFY_LOCAL"):
+        senders.append(("local", owner_notify.send_desktop))
+    if "telegram" in owner_notify.channels():
+        senders.append(("telegram", owner_notify.send_telegram))
+    for name, send in senders:
+        if dry:
+            out.append((name, True, "not sent (dry run)"))
+            continue
+        try:
+            res = send("delamain", message)
+            out.append((name, res == "ok", "sent" if res == "ok" else res))
+        except Exception as e:
+            out.append((name, False, type(e).__name__))
+    for chan in (local_notifier(message) if not procs.WINDOWS else None, remote_notifier(message)):
         if chan is None:
             continue
         name, argv = chan
@@ -880,7 +896,14 @@ def stop_release_limit() -> float:
 
 
 def proc_start(pid):
-    """The start time `ps` prints for a pid (a string; stable for the life of the process), None when there is no such process."""
+    """The start time `ps` prints for a pid (a string; stable for the life of the process), None when there is no such process.
+    Native Windows: the creation time from the Windows API (Git's `ps` numbers processes its own way)."""
+    if procs.WINDOWS:
+        try:
+            t = procs.start_time(int(pid))
+        except (ValueError, TypeError, OverflowError):
+            return None
+        return f"{t:.3f}" if t is not None else None
     try:
         res = subprocess.run(["ps", "-o", "lstart=", "-p", str(int(pid))], capture_output=True, text=True, timeout=10,
                              env={**os.environ, "LC_ALL": "C"}, stdin=subprocess.DEVNULL)
@@ -1762,6 +1785,15 @@ def read_procs():
     """{pid: (ppid, start, command)} of every process from one `ps` (the actual start of a process, in the hub time zone), or
     None when `ps` cannot be run or any row of its answer cannot be understood: a table with a row missing could hide the
     child of a session, so a partly read table is no table."""
+    if procs.WINDOWS:
+        out = {}
+        for pid, ppid, exe in procs.process_rows():
+            t = procs.start_time(pid) if pid else None
+            if t is None:
+                continue  # an access-denied system process: no session of ours runs there
+            name = exe[:-4] if exe.lower().endswith(".exe") else exe  # `bash.exe` reads as `bash`, like ps comm
+            out[pid] = (ppid, dt.datetime.fromtimestamp(t, hc.TZ), name)
+        return out or None
     try:
         res = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,lstart=,comm="], capture_output=True, text=True, timeout=20,
                              env={**os.environ, "LC_ALL": "C"}, stdin=subprocess.DEVNULL)
@@ -1966,7 +1998,8 @@ def descendants(pid, procs: dict) -> list:
 # source <snapshot> && … eval '<command>' && pwd -P >| <file>`, never exec'd away thanks to the trailing `pwd`; the shell is
 # the user's, or CLAUDE_CODE_SHELL), and its stdio MCP servers (`npm exec …`, `node …`, `uvx …`) and LSP servers directly,
 # for the life of the session. A command that runs `exec` itself replaces its shell and is no longer seen as work.
-SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "tcsh", "csh", "ash", "busybox"})
+SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "tcsh", "csh", "ash", "busybox",
+                    "cmd", "powershell", "pwsh"})  # the last three: native Windows
 
 
 def is_shell(cmd: str) -> bool:
@@ -2385,7 +2418,7 @@ def job_label() -> str:
 
 
 def default_scheduler() -> str:
-    return "launchd" if sys.platform == "darwin" else "cron"
+    return "schtasks" if procs.WINDOWS else "launchd" if sys.platform == "darwin" else "cron"
 
 
 def plist_path() -> Path:
@@ -2393,7 +2426,12 @@ def plist_path() -> Path:
 
 
 def shim_path() -> Path:
-    return wd_dir() / "run.sh"
+    return wd_dir() / ("run-env.json" if procs.WINDOWS else "run.sh")
+
+
+def task_name() -> str:
+    """The Task Scheduler job of this hub home (native Windows)."""
+    return "\\Delamain\\" + job_label()
 
 
 def render_shim() -> str:
@@ -2418,6 +2456,11 @@ def render_shim() -> str:
         binary = shutil.which(hc.setting(key) or name)
         if binary:
             env[key] = os.path.abspath(binary)
+    if procs.WINDOWS:  # the Task Scheduler job runs bin/watchdog_task.py with this
+        return json.dumps({"note": "delamain watchdog: written by `watchdog install`; run it again after a plugin update",
+                           "bin": str(hc.BIN), "python": sys.executable, "env": env,
+                           "unset": [] if "CLAUDE_CONFIG_DIR" in env else ["CLAUDE_CONFIG_DIR"]},
+                          ensure_ascii=False, indent=1) + "\n"
     lines = ["#!/bin/sh", "# delamain watchdog: written by `watchdog install`; run it again after a plugin update",
              f"# bin: {hc.BIN}"] + [f"export {k}={shlex.quote(v)}" for k, v in env.items()]
     if "CLAUDE_CONFIG_DIR" not in env:  # nor inherited from launchd or cron (`launchctl setenv`)
@@ -2502,6 +2545,9 @@ def cmd_install(a) -> int:
             path.unlink(missing_ok=True)  # a failed install leaves no job definition behind
             raise hc.Failure(f"launchctl bootstrap failed (exit {res.returncode}): {first_line(res.stderr or res.stdout)}")
         where = f"launchd job {job_label()} ({path})"
+    elif scheduler == "schtasks":
+        schtasks_install(interval)
+        where = f"Task Scheduler job {task_name()}"
     else:
         line = cron_line(shim_path(), interval // 60)
         lines = [x for x in read_crontab() if not own_cron(x)] + [line]
@@ -2520,6 +2566,9 @@ def cmd_uninstall(a) -> int:
         subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{job_label()}"], capture_output=True, text=True)
         plist_path().unlink(missing_ok=True)
         what = f"launchd job {job_label()}"
+    elif scheduler == "schtasks":
+        subprocess.run(["schtasks", "/Delete", "/TN", task_name(), "/F"], capture_output=True, text=True)
+        what = f"Task Scheduler job {task_name()}"
     else:
         write_crontab([x for x in read_crontab() if not own_cron(x)])
         what = "the cron line of this hub home"
@@ -2527,6 +2576,44 @@ def cmd_uninstall(a) -> int:
     set_home_flag(False)
     print(f"watchdog uninstalled: {what} removed; AGENT_HUB_WATCHDOG off in {hc.root() / 'config.json'}")
     return 0
+
+
+def schtasks_install(interval_s: int) -> None:
+    """A per-user Task Scheduler job: every interval, only while the user is logged on (no stored password), no
+    console window (pythonw), at most one tick at a time, 10 minutes at most per tick."""
+    from xml.sax.saxutils import escape
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    exe = pythonw if pythonw.exists() else Path(sys.executable)
+    args = f'"{hc.BIN / "watchdog_task.py"}" "{shim_path()}"'
+    start = dt.datetime.now().replace(microsecond=0).isoformat()
+    xml = f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Delamain watchdog for {escape(str(hc.root()))}</Description></RegistrationInfo>
+  <Triggers><TimeTrigger><StartBoundary>{start}</StartBoundary><Enabled>true</Enabled>
+    <Repetition><Interval>PT{max(1, interval_s // 60)}M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
+  </TimeTrigger></Triggers>
+  <Principals><Principal id="Author"><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT10M</ExecutionTimeLimit><Hidden>true</Hidden><StartWhenAvailable>true</StartWhenAvailable>
+    <Enabled>true</Enabled></Settings>
+  <Actions Context="Author"><Exec><Command>{escape(str(exe))}</Command><Arguments>{escape(args)}</Arguments>
+    <WorkingDirectory>{escape(str(wd_dir()))}</WorkingDirectory></Exec></Actions>
+</Task>
+"""
+    path = wd_dir() / "task.xml"
+    path.write_text(xml, encoding="utf-16")
+    res = subprocess.run(["schtasks", "/Create", "/TN", task_name(), "/XML", str(path), "/F"], capture_output=True,
+                         text=True)
+    if res.returncode != 0:
+        raise hc.Failure(f"schtasks /Create failed (exit {res.returncode}): {first_line(res.stderr or res.stdout)}")
+
+
+def shim_json() -> dict:
+    try:
+        return json.loads(shim_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
 def shim_lines() -> list:
@@ -2537,6 +2624,8 @@ def shim_lines() -> list:
 
 
 def shim_bin():
+    if procs.WINDOWS:
+        return shim_json().get("bin")
     for line in shim_lines():
         if line.startswith("# bin: "):
             return line[7:].strip()
@@ -2545,6 +2634,8 @@ def shim_bin():
 
 def shim_claude_config():
     """The CLAUDE_CONFIG_DIR an installed shim exports, None when it exports none."""
+    if procs.WINDOWS:
+        return (shim_json().get("env") or {}).get("CLAUDE_CONFIG_DIR")
     for line in shim_lines():
         if line.startswith("export CLAUDE_CONFIG_DIR="):
             try:
@@ -2557,6 +2648,8 @@ def shim_claude_config():
 
 def shim_claude_bin():
     """The CLAUDE_BIN an installed shim exports, None when it exports none."""
+    if procs.WINDOWS:
+        return (shim_json().get("env") or {}).get("CLAUDE_BIN")
     for line in shim_lines():
         if line.startswith("export CLAUDE_BIN="):
             try:
@@ -2574,6 +2667,10 @@ def cmd_status(a) -> int:
         loaded = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{job_label()}"], capture_output=True, text=True)
         installed = plist_path().exists() and loaded.returncode == 0
         how = f"launchd {job_label()}"
+    elif scheduler == "schtasks":
+        installed = shim_path().exists() and subprocess.run(["schtasks", "/Query", "/TN", task_name()],
+                                                            capture_output=True, text=True).returncode == 0
+        how = f"Task Scheduler {task_name()}"
     else:
         installed = any(own_cron(x) for x in read_crontab())
         how = "cron"
@@ -2649,7 +2746,8 @@ def main(argv: list) -> int:
             n.add_argument("--outcome", choices=("sent", "failed", "unknown", "completed-skip"), required=True)
     for name in ("install", "uninstall", "status"):
         s = sub.add_parser(name)
-        s.add_argument("--scheduler", choices=("launchd", "cron"), default=None, help="default: launchd on macOS, cron elsewhere")
+        s.add_argument("--scheduler", choices=("launchd", "cron", "schtasks"), default=None,
+                       help="default: launchd on macOS, the Task Scheduler (schtasks) on native Windows, cron elsewhere")
     sub.add_parser("notify-test", help="send a test notification through every channel")
     q = sub.add_parser("quiet", help="pause the wake-ups of a stage (a do-not-wake marker)")
     q.add_argument("--stage", default=None)

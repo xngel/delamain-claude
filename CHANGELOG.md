@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **Access levels for agents.** `agent spawn --access read|write|manage|full [--approval ask|auto]` turns what an agent
+  may do without the owner into a Claude `--disallowedTools` list or a Codex sandbox; network, deletion and spending
+  stay the owner's below `full`. The default stays `full` (`AGENT_HUB_ACCESS`). With `ask` the agent registers the
+  action for the owner and journals `BLOCKED`.
+- **Role presets.** `agent spawn --preset tester|security|migration|docs|deps|mechanical` puts a ready-made role before
+  the brief and fills access and task class; `agent presets` lists them; a project or hub home adds its own.
+- **Cheap tier for mechanical work.** `--task-class mechanical` without `--model` runs on haiku at low effort
+  (`AGENT_HUB_CHEAP_MODEL`, `AGENT_HUB_CHEAP_EFFORT`).
+- **Spend.** `agent cost` totals what a stage's agents reported; `--max-budget-usd` passes the CLI's per-run limit;
+  `AGENT_HUB_STAGE_BUDGET_USD` journals `@hub BUDGET-80` / `@hub BUDGET` once each, stopping nothing.
+- **Notifications.** `AGENT_HUB_NOTIFY=desktop,telegram`: a new owner question and `BLOCKED` / `BUDGET` lines reach the
+  owner as a desktop notification (Windows toast included) or a Telegram message; detached, deduplicated for ten
+  minutes; `python bin/notify.py test`. The watchdog's wake-ups use the same channels.
+- **`hub recall WORDS`** searches every stage's journals, handoffs, question registers, reports and briefs through a
+  local SQLite FTS5 index and prints a few lines with file:line.
+- **`hub doctor`**: a read-only health check of the CLI, the hooks' `python3`, the hub home, lock rules, lost agents,
+  orphan worktrees, FTS5, the access default, notifications and the agent-top screen.
+- **Watchdog on native Windows.** `watchdog install` creates a per-user Task Scheduler job (pythonw, no console window,
+  only while logged on); process identity and the process table come from the Windows API instead of Git's `ps`.
+
 - **Native Windows core (no WSL) for spawn, stop and wait.** `agent spawn | status | send | stop`, the unread-message
   replay, `jwait`, `await`, `ask`, the lock board and `agent-top --once` run on native Windows Python. A new
   `bin/procs.py` holds the platform calls (file locks, liveness, command lines, detaching, process-tree stop);
@@ -13,8 +33,7 @@
   `hubcore` now gets a probe in its place, so a liveness check can no longer kill an agent or the hub's own session.
   The interactive `agent-top` screen needs `windows-curses`; `--once` does not. `tests/windows_native_smoke.py`
   checks it all against a stand-in CLI. Not yet verified or ported on Windows: the Claude Code
-  hooks (`hooks/*.py`), the watchdog's scheduler (launchd/cron) and its `ps` start-time checks, `desktop_idle`,
-  `session_effort`, and the agy engine.
+  hooks (`hooks/*.py`), `desktop_idle`, `session_effort`, and the agy engine.
 
 - **Gemini bench published.** [docs/benchmarks/2026-12-gemini](docs/benchmarks/2026-12-gemini/README.md) holds the
   December 2026 worker trial (score, excess and weighted score per model) and reviewer bench behind the Gemini guidance.

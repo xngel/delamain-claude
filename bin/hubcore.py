@@ -1930,7 +1930,18 @@ def journal_append(stage: str, tag: str, text: str) -> str:
             os.write(fd, (prefix + line + "\n").encode("utf-8"))
         finally:
             os.close(fd)
+    _notify_journal(stage, tag, text)
     return line
+
+
+def _notify_journal(stage: str, tag: str, text: str) -> None:
+    """A line that waits for the owner (BLOCKED, BUDGET: bin/notify.py) also reaches the owner's desktop or phone."""
+    try:
+        import notify
+        if notify.journal_wants(text):
+            notify.notify(f"Delamain · {stage}", f"[{tag}] {text}"[:500])
+    except Exception:
+        pass
 
 
 SUB_LINE_PREFIXES = ("SUB start ", "SUB end ")

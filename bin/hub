@@ -2535,6 +2535,15 @@ def closed_hub_tag(stage: str, rec: dict) -> str:
     return retired[-1]["tag"] if retired else ""
 
 
+def cmd_recall(a) -> int:
+    """Every stage unless --stage was given on the command line (HUB_STAGE does not narrow a search)."""
+    import recall
+    if a.limit < 1:
+        raise hc.UsageError("--limit: at least 1")
+    print(recall.render(recall.search(a.words, a.stage_explicit, a.kind, a.limit), hc.root()))
+    return 0
+
+
 def cmd_close(a) -> int:
     """`hub close`: the stage's work is over — its hub is no longer needed (see the help). The summary line comes first
     (agent-top shows the first line; it carries the ATTENTION when the hub session still runs), the steps after it; a
@@ -2836,10 +2845,19 @@ def main(argv: list) -> int:
     wy.add_argument("target", metavar="SHA|FILE:LINE", help="a commit, or a line whose last commit git blame names")
     wy.add_argument("--cwd", help="the repository to look in (default: here)")
     wy.add_argument("--json", action="store_true")
+    dc_ = sub.add_parser("doctor", parents=[stage_opt], help="read-only health check: CLI versions, hooks' python3, hub home, lock rules, "
+                         "lost agents, orphan worktrees, recall index, access default, notifications")
+    dc_.add_argument("--cwd", help="the repository to check lock rules for (default: here)")
+    rc = sub.add_parser("recall", parents=[stage_opt], help="search the archive of every stage (journals, handoffs, "
+                        "questions, reports, briefs): a few lines with file:line (SQLite FTS5, local)")
+    rc.add_argument("words", nargs="+", help="all must occur in one journal line or one section; prefixes match")
+    rc.add_argument("--kind", choices=("journal", "handoff", "questions", "report", "brief", "note"))
+    rc.add_argument("--limit", type=int, default=5)
     grill_session.add_parser(sub, stage_opt)
     a = p.parse_args(argv)
     a.argv = list(argv)  # a MOVE message repeats the command line
     explicit, a.stage = a.stage, a.stage or os.environ.get("HUB_STAGE") or None
+    a.stage_explicit = explicit
     needs_stage = a.cmd in ("start", "takeover", "handoff", "succeed", "rename", "close", "grill")
     if needs_stage and not a.stage:
         p.error(f"{a.cmd}: --stage is required (or set HUB_STAGE)")
@@ -2849,7 +2867,8 @@ def main(argv: list) -> int:
         a.stage = None  # a stray HUB_STAGE does not break `reviewer` and `home`, which never needed it
     return {"start": cmd_start, "takeover": cmd_takeover, "handoff": cmd_handoff, "succeed": cmd_succeed,
             "reviewer": cmd_reviewer, "home": cmd_home, "effort": cmd_effort, "rename": cmd_rename,
-            "close": cmd_close, "grill": grill_session.main, "grilling": cmd_grilling, "why": provenance.cmd_why,
+            "close": cmd_close, "recall": cmd_recall,
+            "doctor": lambda a: __import__("doctor").run(a.cwd), "grill": grill_session.main, "grilling": cmd_grilling, "why": provenance.cmd_why,
             "desktop-recover": lambda a: autopilot.desktop_recover(hc.check_stage(a.stage), a.request),
             "desktop-status": lambda a: autopilot.desktop_status(hc.check_stage(a.stage), a.request, a.verified),
             "desktop-request": lambda a: autopilot.desktop_request(hc.check_stage(a.stage), a.request, a.project_id, a.project_path),

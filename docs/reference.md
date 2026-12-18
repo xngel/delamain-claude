@@ -433,6 +433,26 @@ set visible to those credentials and distinguishes pending attempts, failures an
 or ambiguous histories, and unsupported check sources can leave the result unknown. The wait command, journal
 verdict and exit retain their existing meanings. See the [task outcome design](proposals/model-outcomes.md).
 
+### Access levels, role presets and the cheap tier
+
+```text
+agent spawn … --access read|write|manage|full [--approval ask|auto]   what the agent may do without the owner
+agent spawn … --preset tester|security|migration|docs|deps|mechanical|<own>   a ready-made role before the brief
+agent spawn … --task-class mechanical            without --model: the cheap tier ($AGENT_HUB_CHEAP_MODEL, else haiku,
+                                                 at $AGENT_HUB_CHEAP_EFFORT, else low)
+agent presets [--cwd DIR]                        names, one line each, default access and task class
+```
+
+`--access` (default `$AGENT_HUB_ACCESS`, else `full`: bypassPermissions with no deny list, as before) becomes the
+engine's own controls: a `--disallowedTools` list for Claude (edits at `read`; network, deletion, push, PRs and installs
+below `manage`; network fetches, destructive deletes and force push at `manage`) and the Codex sandbox (`read-only` at
+`read`, `workspace-write` at `write` and `manage`). It is a guardrail over the agent's tool calls, not a sandbox.
+`--approval ask` (default) tells the agent to register a needed action with `ask add` and journal `BLOCKED`; `auto`
+to skip it and list it in its report. The table and the patterns: [bin/access.py](../bin/access.py). agy runs only at
+`full`. A preset (`templates/roles/`, overridden by `<repo>/.agent-hub/roles/` and `<hub home>/roles/`) puts its role
+text before the brief in the agent's prompt and fills `--access` and `--task-class` when the hub gives none; the hub
+sees only the names.
+
 ## Retro: period audit
 
 Load [the retro skill](../skills/retro/SKILL.md) for a period audit of hub work: rule compliance, repeated mistakes,
@@ -557,6 +577,10 @@ require an unambiguous namespace; equal numbers in different repositories remain
   as an executor that ran 1,100 turns because it was never cut into pieces.
 - **Give every brief a turn limit and a stop condition**, and cut day-long work into pieces: a fresh agent for each, with
   a short report or handoff file between them. The turn limit is a line in the brief; Delamain does not enforce it.
+- **`agent cost [--stage S]`** lists the dollars each agent of a stage reported and their total.
+  `--max-budget-usd USD` (or `$AGENT_HUB_MAX_BUDGET_USD`) passes the Claude CLI's own per-run limit, kept for resumes.
+  `AGENT_HUB_STAGE_BUDGET_USD` journals `@hub BUDGET-80` and `@hub BUDGET` once each when a stage's agents reach 80 %
+  and 100 % of it (checked at every run end); nothing is stopped.
 - **`agent-top` shows a dollar figure only when the CLI reports one** (a Claude agent's cost: the latest cumulative total
   of each of its sessions; a live run shows `—`). A hub is a Desktop or terminal session that logs tokens, not dollars, so
   its share of the stage's spend (`spend` in `agent-top --json`, a line in `--once`) is an estimate from its transcript,
@@ -774,6 +798,21 @@ core.hooksPath` answers with the shim's directory. `AGENT_HUB_PROVENANCE=off` (e
 hub home's `config.json`) leaves an agent's git alone.
 
 ## Owner questions
+
+**Notifications** (`bin/notify.py`): with `AGENT_HUB_NOTIFY=desktop,telegram` a new owner question (`ask add`) and a
+journal line with `BLOCKED` or `BUDGET` (`AGENT_HUB_NOTIFY_WORDS`) reach the owner: a desktop notification (Windows
+toast, macOS, `notify-send`) and/or a Telegram message (`AGENT_HUB_TELEGRAM_BOT_TOKEN`, `AGENT_HUB_TELEGRAM_CHAT_ID`; keep
+the token in the environment or the hub home's `config.json`). Sending is detached and never delays the caller; the same
+message goes out at most once in ten minutes. `python bin/notify.py test` sends one. The watchdog uses the same desktop
+and Telegram channels for its wake-ups.
+
+**`hub recall WORDS [--stage S] [--kind journal|handoff|questions|report|brief] [--limit 5]`** searches the archive of
+every stage — journals line by line, other Markdown by section — and prints a few lines with `file:line`. The index is a
+local SQLite FTS5 file (`<state dir>/recall.sqlite`) refreshed on each query from the files that changed.
+
+**`hub doctor [--cwd REPO]`** is a read-only health check: Python, the Claude CLI (Codex optional), the `python3` the
+hooks run, the hub home, lock rules, agents gone without an end on record, worktrees of agents that no longer exist,
+FTS5, the access default, notifications and the agent-top screen. Exit 1 when a check fails.
 
 ```mermaid
 flowchart LR
@@ -1460,8 +1499,9 @@ worker with an explicit model, one mid-size model only at high or xhigh, forks d
 
 ```text
 watchdog run [--dry-run] [--stage S] [--json]      one tick; --dry-run prints [plan] lines and writes nothing
-watchdog install | uninstall [--scheduler launchd|cron]   the job (default: launchd on macOS, cron elsewhere)
-watchdog status [--scheduler launchd|cron]         the job, the last tick, each stage's episode, markers, channels
+watchdog install | uninstall [--scheduler launchd|cron|schtasks]   the job (default: launchd on macOS, the Task
+                                                   Scheduler on native Windows, cron elsewhere)
+watchdog status [--scheduler launchd|cron|schtasks]        the job, the last tick, each stage's episode, markers, channels
 watchdog notify-test                               delamain: test notification through every channel
 watchdog quiet [--stage S] --reason "…" [--until ISO|HH:MM | --for 8h]    pause the wake-ups of a stage
 watchdog quiet --stage S --clear                   lift the pause; `watchdog quiet` alone lists every marker
@@ -1472,7 +1512,7 @@ failure (`notify-test`: no channel, or one failed), 2 a usage error. `quiet --re
 The rules, the hosts it can wake, the safety rules and what leaves the machine are in
 [docs/monitoring.md](monitoring.md#watchdog-a-hub-that-sleeps-is-woken); the settings are in
 [Configuration](#configuration), all hub-wide (hub home `config.json` or the environment, never a repository's).
-Files: `<stage>/do-not-wake.json`; `<state dir>/watchdog/{state.json,lock,log.md,run.sh,job.log}` (`<hub home>/.state`
+Files: `<stage>/do-not-wake.json`; `<state dir>/watchdog/{state.json,lock,log.md,run.sh,job.log}` (native Windows: `run-env.json` and `task.xml` instead of `run.sh`; `<hub home>/.state`
 or `$AGENT_HUB_STATE_DIR`); `<hub home>/.jwait-state/<stage>/<caller>.armed.json`; `host:` in a `hub` record of `roles.json`.
 `<state dir>/spawn-hold.json` is the load hold (R5; absent while there is none). `AGENT_HUB_WATCHDOG_NOW=<ISO time>`
 replaces the clock of one tick and `AGENT_HUB_WATCHDOG_LOAD=<load>[:<cores>]` its measured load; both are for tests only.
