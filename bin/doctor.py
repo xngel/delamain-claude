@@ -14,6 +14,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 import sys
 from pathlib import Path
 
@@ -55,7 +56,7 @@ def check_login(cwd):
         return WARN, "no CLI to ask (see the claude line)"
     try:
         r = subprocess.run([cli.path, "auth", "status"], capture_output=True, text=True, timeout=60,
-                           env=hc.child_env(), stdin=subprocess.DEVNULL)
+                           env=hc.child_env(), stdin=subprocess.DEVNULL, cwd=tempfile.gettempdir())
         state = json.loads(r.stdout)
     except (OSError, subprocess.SubprocessError, ValueError):
         return WARN, "`claude auth status` gave no answer (older CLI?): cannot tell whether agents are signed in"
